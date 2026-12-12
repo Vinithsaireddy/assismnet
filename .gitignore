@@ -11,6 +11,8 @@ build/
 # Database
 prisma/*.db
 prisma/*.db-journal
+prisma/*.db-wal
+prisma/*.db-shm
 *.sqlite
 *.sqlite3
 
