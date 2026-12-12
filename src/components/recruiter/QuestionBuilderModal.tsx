@@ -103,6 +103,7 @@ export function QuestionBuilderModal({
       ? (initial.config as CodingConfig).starterCode?.javascript ?? ""
       : "function solve() {\n}\n"
   );
+  const [starterJava,setStarterJava]=useState(initial?.type==="CODING"?(initial.config as CodingConfig).starterCode?.java??"":"");
   const [testCases, setTestCases] = useState<CodingTestCase[]>(() =>
     initial?.type === "CODING"
       ? (initial.config as CodingConfig).testCases
@@ -177,10 +178,16 @@ export function QuestionBuilderModal({
     let config: unknown;
     let effectiveMarks = Number(marks);
 
+    const filled = options.filter(o=>o.text.trim());
+    if(type==="MCQ_SINGLE" || type==="MCQ_MULTI"){
+      if(filled.length<2) return setError("Enter at least two answer options.");
+      if(!filled.some(o=>o.isCorrect) || options.some(o=>o.isCorrect && !o.text.trim()))
+        return setError("Mark a filled option as correct and clear any blank correct answers.");
+    }
     if (type === "MCQ_SINGLE") {
-      config = { options };
+      config = { options:filled };
     } else if (type === "MCQ_MULTI") {
-      config = { options, scoring: multiScoring };
+      config = { options:filled, scoring: multiScoring };
     } else if (type === "DESCRIPTIVE") {
       config = {
         rubric: rubric.trim(),
@@ -195,6 +202,7 @@ export function QuestionBuilderModal({
         memoryLimitMb: Number(memoryLimitMb),
         starterCode: {
           ...(languages.includes("python") ? { python: starterPython } : {}),
+          ...(languages.includes("java")?{java:starterJava}:{}),
           ...(languages.includes("javascript") ? { javascript: starterJs } : {}),
         },
         testCases: testCases.map((tc) => ({
@@ -276,7 +284,10 @@ export function QuestionBuilderModal({
               <select
                 data-testid="question-type-select"
                 value={type}
-                onChange={(e) => setType(e.target.value as QuestionType)}
+                onChange={(e) => {
+                  if(e.target.value==="MCQ_SINGLE") toggleSingleCorrect(Math.max(0,options.findIndex(o=>o.isCorrect)));
+                  setType(e.target.value as QuestionType);
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
               >
                 <option value="MCQ_SINGLE">MCQ (Single Correct)</option>
@@ -393,6 +404,7 @@ export function QuestionBuilderModal({
                 )}
               </div>
 
+              <p className="text-xs text-slate-300">Fill at least two options and select the correct answer(s). Unused blank options are skipped.</p>
               <div className="space-y-2">
                 {options.map((opt, idx) => (
                   <div key={opt.id} className="flex items-center gap-2">
@@ -439,6 +451,7 @@ export function QuestionBuilderModal({
 
               <button
                 type="button"
+                disabled={options.length>=10}
                 onClick={addOption}
                 className="text-xs text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
               >
@@ -535,6 +548,9 @@ export function QuestionBuilderModal({
                 </div>
               )}
 
+              {languages.includes("java") && <label className="block text-xs text-slate-400">Java Starter Code
+                <textarea value={starterJava} onChange={e=>setStarterJava(e.target.value)} rows={3} className="w-full p-2 bg-slate-900 font-mono text-white"/>
+              </label>}
               {languages.includes("javascript") && (
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
@@ -556,6 +572,7 @@ export function QuestionBuilderModal({
                   </span>
                   <button
                     type="button"
+                    disabled={testCases.length>=50}
                     onClick={addTestCase}
                     className="text-xs text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
                   >
@@ -646,6 +663,7 @@ export function QuestionBuilderModal({
             </div>
           )}
 
+          {error && <p role="alert" className="text-rose-300 text-sm">{error}</p>}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"

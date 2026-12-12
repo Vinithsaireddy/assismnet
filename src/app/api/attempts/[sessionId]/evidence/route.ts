@@ -9,7 +9,7 @@ const handler = apiHandler<Ctx<{ sessionId: string }>>(async (req, ctx) => {
   const change =
     req.method === "POST" ? await parseBoundedJson(req, 10000) : undefined;
   return NextResponse.json(
-    getExamService().evidence(actor, sessionId, change),
+    getExamService().evidence(actor, sessionId, change, req.method==="GET" && req.nextUrl.searchParams.has("summary")),
     { headers: { "Cache-Control": "private, no-store" } },
   );
 });

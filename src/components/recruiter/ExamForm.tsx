@@ -432,7 +432,16 @@ export function ExamForm({
           </div>
 
           <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 space-y-2">
-            <div className="font-medium text-slate-200">Face & Gaze AI</div>
+            <div className="font-medium text-slate-200">Camera checks</div>
+            {(["face","gaze","phone"] as const).map(k=><label className="flex gap-2" key={k}>
+              <input type="checkbox" checked={proctoring[k].enabled} disabled={lockedNotice || !proctoring.cameraRequired}
+                onChange={e=>setProctoring({...proctoring,[k]:{...proctoring[k],enabled:e.target.checked}})}/>
+              {{face:"Face count and pose",gaze:"Horizontal gaze",phone:"Phone detection"}[k]}
+            </label>)}
+            <label className="flex justify-between">Phone duration (sec)
+              <input className="w-16 bg-slate-950" type="number" min={1} max={60} value={proctoring.phone.sustainedSeconds}
+                disabled={lockedNotice} onChange={e=>setProctoring({...proctoring,phone:{...proctoring.phone,sustainedSeconds:Number(e.target.value)}})}/>
+            </label>
             <label className="flex items-center justify-between">
               <span className="text-slate-400">Face checks (sec)</span>
               <input

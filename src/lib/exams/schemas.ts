@@ -221,6 +221,7 @@ export const saveAnswersSchema = z.object({
 });
 
 export const startAttemptSchema = z.object({
+  screenGranted:z.boolean().optional(),
   name: z.string().trim().min(2, "Full name must be at least 2 characters").max(120),
   email: z
     .string()

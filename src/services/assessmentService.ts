@@ -34,7 +34,7 @@ import type {
   SupportedLanguage,
 } from "@/types/assessment";
 
-export class ServiceError extends Error {
+class ServiceErrorClass extends Error {
   constructor(
     public readonly statusCode: number,
     public readonly code: string,
@@ -44,6 +44,39 @@ export class ServiceError extends Error {
     super(message);
     this.name = "ServiceError";
   }
+}
+
+// Next.js bundles each route separately, while the service instances are cached on
+// globalThis (see container.ts). Pin the error class to the same global so every
+// bundle compares against one constructor and `instanceof` keeps working.
+const errorGlobal = globalThis as unknown as {
+  __proctorServiceError?: typeof ServiceErrorClass;
+};
+export const ServiceError = (errorGlobal.__proctorServiceError ??= ServiceErrorClass);
+export type ServiceError = ServiceErrorClass;
+
+/**
+ * `instanceof ServiceError` alone is unreliable when a cached service instance was
+ * created by another route bundle (or an older dev hot-reload). Fall back to the
+ * class's public shape so API errors still map to their real status code.
+ */
+export function isServiceError(err: unknown): err is ServiceError {
+  if (err instanceof ServiceError) return true;
+  if (typeof err !== "object" || err === null) return false;
+  const candidate = err as {
+    name?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  return (
+    candidate.name === "ServiceError" &&
+    typeof candidate.statusCode === "number" &&
+    Number.isInteger(candidate.statusCode) &&
+    typeof candidate.code === "string" &&
+    candidate.code.length > 0 &&
+    typeof candidate.message === "string"
+  );
 }
 
 export class AssessmentService {

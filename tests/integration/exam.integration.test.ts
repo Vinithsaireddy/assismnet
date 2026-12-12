@@ -466,3 +466,56 @@ describe("exam monitoring",()=>{
     expect(env.exams.evidence(env.admin,id).events).toHaveLength(0);
   });
 });
+
+it("enforces server vision thresholds, reviewer scope and a per-attempt gaze exemption",async()=>{
+  const env=makeEnv();
+  const {exam}=publishedExam(env,{proctoring:{phone:{enabled:false},face:{sustainedSeconds:2},gaze:{sustainedSeconds:1}}});
+  const {sessionId:id,sessionToken:token}=await env.exams.startAttempt(exam.id,candidate());
+  const sharp=(await import("sharp")).default;
+  const image=await sharp({create:{width:16,height:16,channels:3,background:"gray"}}).jpeg().toBuffer();
+  const snapshot="data:image/jpeg;base64,"+image.toString("base64");
+  const frame={snapshot,faces:2,face:null,hands:[],delta:null};
+  const send=(sample:unknown)=>env.exams.visionAttempt(id,token,sample);
+  await expect(env.exams.monitorAttempt(id,token,{kind:"PHONE_HIGH",snapshot})).rejects.toMatchObject({statusCode:400});
+  await expect(send({...frame,confidence:1})).rejects.toMatchObject({statusCode:400});
+  expect(env.exams.evidence(env.alice,id).health).toBeNull();
+  await send(frame);
+  expect(env.exams.evidence(env.alice,id).health).toMatchObject({samples:1,faceState:"active",phoneState:"off"});
+  await expect(send(frame)).rejects.toMatchObject({statusCode:429});
+  advance(1);await send(frame);
+  expect(env.exams.evidence(env.alice,id).events).toHaveLength(0);
+  advance(1);
+  await expect(send(frame)).resolves.toMatchObject({saved:["MULTIPLE_FACES"]});
+  expect(env.exams.evidence(env.alice,id,undefined,true)).toMatchObject({health:{samples:3},events:[],evidenceCount:1});
+  expect(()=>env.exams.evidence(env.bob,id,{disableGaze:true})).toThrow();
+  env.exams.evidence(env.alice,id,{disableGaze:true});
+  expect((await env.exams.getAttemptView(id,token)).exam.proctoring.gaze.enabled).toBe(false);
+  for(let i=0;i<4;i++){advance(1);await send({...frame,faces:1,delta:{yaw:0,pitch:0,roll:0,iris:.3}})}
+  expect(env.exams.evidence(env.alice,id).events).toMatchObject([{kind:"MULTIPLE_FACES",valid:true}]);
+  expect((await env.exams.getAttemptView(id,token)).status).toBe("IN_PROGRESS");
+  await env.exams.submitAttempt(id,token,"MANUAL");
+  expect(env.exams.evidence(env.alice,id).health?.samples).toBe(7);
+  advance(30*86400);
+  expect(env.exams.evidence(env.alice,id).health).toBeNull();
+});
+
+it("keeps standard and invited attempts in one scoped evidence index",async()=>{
+  const env=makeEnv();
+  const id=env.exams.ensureStandardExam();
+  expect(env.exams.ensureStandardExam()).toBe(id);
+  expect(env.exams.publicExamInfo(id)).toMatchObject({questionCount:1,durationMinutes:15,proctoring:{fullscreenRequired:true}});
+  await expect(env.exams.startAttempt(id,candidate())).rejects.toMatchObject({code:"SCREEN_REQUIRED"});
+  const normal=await env.exams.startAttempt(id,{...candidate(),screenGranted:true});
+  const {exam}=publishedExam(env);
+  const shared=await env.exams.startAttempt(exam.id,candidate());
+  for(const entry of [normal,shared]){
+    await env.exams.monitorAttempt(entry.sessionId,entry.sessionToken,{kind:"COPY"});
+    expect(env.exams.evidence(env.alice,entry.sessionId).events).toEqual(env.exams.evidence(env.admin,entry.sessionId).events);
+  }
+  expect(env.exams.evidenceIndex(env.alice)).toHaveLength(2);
+  expect(env.exams.evidenceIndex(env.bob)).toMatchObject([{sessionId:normal.sessionId,examId:id}]);
+  expect(()=>env.exams.evidence(env.bob,shared.sessionId)).toThrow();
+  const normalEvent=env.exams.evidence(env.alice,normal.sessionId).events[0];
+  expect(normalEvent).toMatchObject({examId:id,sessionId:normal.sessionId});
+  expect(()=>env.exams.evidence(env.alice,normal.sessionId,{decision:"Delete",id:Reflect.get(normalEvent,"id")})).toThrow();
+});

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { UserPlus, Shield, Loader2, AlertCircle } from "lucide-react";
+import {EvidenceIndex} from "@/components/recruiter/EvidenceIndex";
 import { RecruiterShell } from "@/components/recruiter/RecruiterShell";
 import type { AuditLogRecord, UserRole } from "@/types/exam";
 
@@ -90,6 +91,7 @@ export default function RecruiterAdminPage() {
             </p>
           </div>
 
+          {!loading && !error && <EvidenceIndex/>}
           {error && (
             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />

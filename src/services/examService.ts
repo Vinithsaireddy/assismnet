@@ -1,3 +1,6 @@
+import {STANDARD_EXAM_ID} from "@/config/standardExam";
+import {ASSESSMENT_PROBLEM} from "@/lib/problem";
+import {analyze} from "./vision";
 import crypto from "crypto";
 import { Monitor, prepareEvent } from "@/repositories/monitor";
 import {
@@ -129,6 +132,56 @@ export class ExamService {
   // ------------------------------------------------------------------ helpers
   private now(): string {
     return this.clock().toISOString();
+  }
+
+  ensureStandardExam() {
+    const id=STANDARD_EXAM_ID;
+    if(this.exams.getExam(id))return id;
+    const problem=ASSESSMENT_PROBLEM;
+    const now=this.now();
+    const db=this.exams.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if(!this.exams.getExam(id)){
+        this.exams.insertExam({
+          ...this.parseExam({
+            title:problem.title,description:"Standard coding assessment",
+            instructions:"Solve the coding problem in Python, JavaScript or Java. A reviewer grades your submission.",
+            durationMinutes:problem.timeLimitMinutes,passingType:"PERCENT",passingValue:60,
+            proctoring:{fullscreenRequired:true,screenShareRequired:true,tabSwitch:{enabled:true,maxViolations:4,autoSubmit:true}}
+          }),
+          id,status:"PUBLISHED",createdBy:"system",version:1,createdAt:now,updatedAt:now
+        });
+        this.exams.insertQuestion({
+          id:crypto.randomUUID(),examId:id,position:1,type:"CODING",difficulty:"MEDIUM",
+          prompt:[problem.problemStatement,problem.inputFormat,problem.outputFormat,...problem.constraints,problem.explanation].join("\n\n"),
+          marks:100,tags:["coding"],explanation:null,createdAt:now,updatedAt:now,
+          config:{languages:["python","javascript","java"],starterCode:problem.starterCode,
+            timeLimitMs:2000,memoryLimitMb:256,testCases:[{id:"sample",input:problem.sampleInput,expectedOutput:problem.sampleOutput,visible:true,marks:100}]}
+        });
+      }
+      db.exec("COMMIT");
+      return id;
+    }catch(e){db.exec("ROLLBACK");throw e}
+  }
+
+  // Normal exams have no individual recruiter owner. This exception only grants review access.
+  private reviewExam(actor:Actor,id:string){
+    if(id===STANDARD_EXAM_ID){
+      const standard=this.exams.getExam(id);
+      if(standard?.createdBy==="system")return standard;
+    }
+    return this.requireExam(actor,id);
+  }
+
+  evidenceIndex(actor:Actor){
+    return this.exams.db.prepare(`
+      SELECT s.id AS sessionId,s.status,s.startedAt,s.examId,e.title,c.name,c.email,
+        (SELECT COUNT(*) FROM ExamEvent v WHERE v.sessionId=s.id AND v.purgeAt>?) AS events
+      FROM AssessmentSession s JOIN Exam e ON s.examId=e.id JOIN Candidate c ON c.id=s.candidateId
+      WHERE ?='admin' OR e.createdBy=? OR (e.id=? AND e.createdBy='system')
+      ORDER BY s.startedAt DESC
+    `).all(this.now(),actor.role,actor.id,STANDARD_EXAM_ID);
   }
 
   private requireExam(actor: Actor, examId: string): ExamRecord {
@@ -439,13 +492,15 @@ export class ExamService {
         "A camera check must be completed before starting this exam"
       );
     }
-    if (exam.proctoring.cameraRequired && cameraCheck?.faceCheck === "FAILED") {
+    if (exam.proctoring.cameraRequired && cameraCheck?.faceCheck !== "PASSED") {
       throw new ServiceError(
         422,
         "CAMERA_CHECK_FAILED",
         "The camera check did not detect your face. Adjust your camera and lighting, then retry."
       );
     }
+    if(exam.proctoring.screenShareRequired && !parsed.data.screenGranted)
+      throw new ServiceError(422,"SCREEN_REQUIRED","Share your screen before starting.");
     if (this.exams.findAttemptByEmail(examId, email)) {
       throw new ServiceError(
         409,
@@ -467,7 +522,7 @@ export class ExamService {
       sessionTokenHash: hashSessionToken(token),
       startedAt,
       expiresAt,
-      webcamConsent: true,
+      webcamConsent: exam.proctoring.cameraRequired,
       screenConsent: exam.proctoring.screenShareRequired,
       defaultLanguage: "python",
       initialCode: "",
@@ -521,6 +576,30 @@ export class ExamService {
     return ok;
   }
 
+  private gazeDisabled(id:string){
+    return Boolean(this.exams.db.prepare("SELECT gazeDisabled FROM AssessmentSession WHERE id=?").get(id)?.gazeDisabled);
+  }
+
+  async visionAttempt(sessionId:string, token:string, raw:unknown){
+    const {session,exam}=await this.loadAttempt(sessionId,token);
+    if(session.status!=="IN_PROGRESS" || this.clock()>=session.expiresAt)
+      throw new ServiceError(409,"CLOSED","Attempt closed");
+    const p=exam.proctoring;
+    const disabled=this.gazeDisabled(sessionId);
+    const effective={...p,gaze:{...p.gaze,enabled:p.gaze.enabled&&!disabled}};
+    if(disabled && !p.face.enabled && !p.phone.enabled) return {unavailable:false,gazeDisabled:true};
+    const {image,alerts,unavailable,faceState,phoneState}=await analyze(sessionId,raw,effective,+this.clock());
+    const monitor=new Monitor(this.exams.db,this.clock());
+    monitor.sample(sessionId,faceState,phoneState,p.retentionDays);
+    const saved:string[]=[];
+    for(const alert of alerts){
+      if(alert.kind==="GAZE" && this.gazeDisabled(sessionId)) continue;
+      const result=monitor.record(sessionId,exam.id,session.candidateId,p,{...alert,image});
+      if(result.accepted)saved.push(alert.kind);
+    }
+    return {unavailable,gazeDisabled:disabled,faceState,phoneState,saved};
+  }
+
   async monitorAttempt(sessionId:string,token:string,raw:unknown) {
     const {session,exam}=await this.loadAttempt(sessionId,token);
     const prepared=await prepareEvent(raw,exam.proctoring);
@@ -531,14 +610,23 @@ export class ExamService {
     return {...result,submitted};
   }
 
-  evidence(actor:Actor,sessionId:string,change?:unknown) {
+  evidence(actor:Actor,sessionId:string,change?:unknown,summaryOnly=false) {
     const meta=this.exams.getAttemptMeta(sessionId);
     if(!meta) throw new ServiceError(404,"MISSING","Attempt unavailable");
-    this.requireExam(actor,meta.examId);
+    const exam=this.reviewExam(actor,meta.examId);
+    const who=this.exams.db.prepare(`SELECT c.name,c.email,s.status,s.candidateId FROM AssessmentSession s JOIN Candidate c ON c.id=s.candidateId WHERE s.id=? AND s.examId=?`).get(sessionId,exam.id);
+    if(!who)throw new ServiceError(404,"MISSING","Candidate unavailable");
+    if(actor.role!=="admin" && exam.id===STANDARD_EXAM_ID && change && typeof change==="object" && "decision" in change && change.decision==="Delete")
+      throw new ServiceError(403,"FORBIDDEN","Only admins can delete standard exam evidence");
     const monitor=new Monitor(this.exams.db,this.clock());
-    if(change!==undefined) monitor.change(sessionId,actor.id,change,(decision,eventId)=>
+    if(change && typeof change==="object" && "disableGaze" in change && change.disableGaze===true){
+      this.exams.db.prepare("UPDATE AssessmentSession SET gazeDisabled=1 WHERE id=?").run(sessionId);
+      this.access.audit(actor,"GAZE_DISABLED","AssessmentSession",sessionId,{});
+    } else if(change!==undefined) monitor.change(sessionId,actor.id,change,(decision,eventId)=>
       this.access.audit(actor,"EVIDENCE_REVIEW","AssessmentSession",sessionId,{decision,eventId}));
-    return {events:monitor.timeline(sessionId),...monitor.summary(sessionId)};
+    const p=exam.proctoring;
+    const visionEnabled=p.cameraRequired && (p.face.enabled || p.phone.enabled || (p.gaze.enabled && !this.gazeDisabled(sessionId)));
+    return {attempt:{...who,sessionId,examId:exam.id,title:exam.title},canDelete:actor.role==="admin"||exam.createdBy===actor.id,visionEnabled,health:monitor.health(sessionId),gazeDisabled:this.gazeDisabled(sessionId),events:summaryOnly?[]:monitor.timeline(sessionId),...monitor.summary(sessionId)};
   }
 
   async getAttemptView(sessionId: string, token: string) {
@@ -559,7 +647,7 @@ export class ExamService {
         instructions: exam.instructions,
         durationMinutes: exam.durationMinutes,
         negativeMarking: exam.negativeMarking,
-        proctoring: exam.proctoring,
+        proctoring: this.gazeDisabled(sessionId)?{...exam.proctoring,gaze:{...exam.proctoring.gaze,enabled:false}}:exam.proctoring,
       },
     };
     if (session.status !== "IN_PROGRESS") {

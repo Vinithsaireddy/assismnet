@@ -18,12 +18,34 @@ type Evidence = {
 
 export function ExamEvidence({
   sessionId,
-  active,
+  active: initialActive,
 }: {
   sessionId: string;
-  active: boolean;
+  active?: boolean;
 }) {
-  const [data, setData] = useState<{ events: Evidence[]; riskScore: number }>();
+  const [data, setData] = useState<{
+    events: Evidence[];
+    lastReview: string | null;
+    canDelete: boolean;
+    attempt: {
+      sessionId: string;
+      examId: string;
+      name: string;
+      email: string;
+      title: string;
+      status: string;
+    };
+    visionEnabled: boolean;
+    health: {
+      samples: number;
+      lastSample: string;
+      faceState: string;
+      phoneState: string;
+    } | null;
+    riskScore: number;
+    gazeDisabled: boolean;
+  }>();
+  const active = data ? data.attempt.status === "IN_PROGRESS" : initialActive;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(
@@ -56,11 +78,53 @@ export function ExamEvidence({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => {
+    if (!active || busy || !data) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/attempts/${sessionId}/evidence?summary`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) throw Error("Monitoring status unavailable");
+        const summary = await res.json();
+        if (controller.signal.aborted) return;
+        if (
+          summary.evidenceCount !== data.events.length ||
+          summary.lastReview !== data.lastReview
+        )
+          await refresh();
+        else setData({ ...data, ...summary, events: data.events });
+      } catch {
+        if (!controller.signal.aborted)
+          setError("Live updates interrupted. Refresh events to retry.");
+      }
+    }, 4000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [active, busy, data, refresh, sessionId]);
   return (
     <section
       id="evidence"
       className="rounded-xl border border-slate-700 p-5 space-y-3 text-sm"
     >
+      {data && (
+        <header className="border-b border-slate-800 pb-3 break-words">
+          <h2 className="font-semibold text-base">
+            {data.attempt.name} · {data.attempt.title}
+          </h2>
+          <p className="text-slate-300">
+            {data.attempt.email} · {data.attempt.status}
+          </p>
+          <p className="text-xs text-slate-400">
+            Attempt {sessionId} · Exam {data.attempt.examId}
+          </p>
+        </header>
+      )}
+      {!data && !error && <p>Loading evidence…</p>}
       <div className="flex justify-between">
         <h2 className="font-semibold">
           Monitoring timeline · Risk {data?.riskScore ?? "…"} / 100
@@ -73,15 +137,50 @@ export function ExamEvidence({
           Refresh events
         </button>
       </div>
+      {data && (
+        <p data-testid="vision-health" className="text-slate-300">
+          {data.health ? (
+            <>
+              {data.health.samples} samples processed · Last sample{" "}
+              {new Date(data.health.lastSample).toLocaleString()} · Face checks{" "}
+              {data.health.faceState} · Phone checks {data.health.phoneState}
+              {active &&
+                Date.now() - Date.parse(data.health.lastSample) > 12000 &&
+                " · Updates delayed"}
+            </>
+          ) : data.visionEnabled ? (
+            "No camera samples recorded for this attempt. Monitoring could not be verified."
+          ) : (
+            "Camera analysis disabled."
+          )}
+        </p>
+      )}
       <p className="text-slate-400">
-        Confidence refers to the browser signal. Review context before deciding.
-        Decisions never change grades.
+        Confidence refers to the reported signal. Review context before
+        deciding. Decisions never change grades.
       </p>
+      {active &&
+        data &&
+        (data.gazeDisabled ? (
+          <p>Gaze checks disabled for this attempt</p>
+        ) : (
+          <button
+            disabled={busy}
+            className="text-indigo-300"
+            onClick={() => {
+              if (confirm("Disable gaze checks for the rest of this attempt?"))
+                void refresh({ disableGaze: true });
+            }}
+          >
+            Disable gaze for this candidate
+          </button>
+        ))}
       {error && <p role="alert">{error}</p>}
       {data?.events.length === 0 && <p>No retained events</p>}
       {data?.events.map((e) => (
         <article
           key={e.id}
+          data-event-id={e.id}
           className="border-t border-slate-700 pt-4 flex flex-wrap gap-4"
         >
           {e.snapshot && (
@@ -145,7 +244,10 @@ export function ExamEvidence({
                     <button
                       key={d}
                       value={d}
-                      disabled={busy || (d === "Delete" ? active : !e.valid)}
+                      disabled={
+                        busy ||
+                        (d === "Delete" ? active || !data.canDelete : !e.valid)
+                      }
                       className="bg-slate-800 rounded px-3 py-2 disabled:opacity-40"
                     >
                       {d}

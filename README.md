@@ -1,8 +1,8 @@
 # SentinelEval — Proctored Technical Assessment Web Application
 
-## Recruiter exams · Phase 2
+## Recruiter exams · Phases 1–4
 
-See the [monitoring guide and test report](docs/exam-monitoring.md) for setup, browser limitations, risk weights, reviewer decisions, appeals and scheduled evidence deletion. The fixed 15-minute assessment and screen-recording rules below describe the separate legacy coding workspace.
+Start with `npm ci`, `npm run db:push` and `npm run dev`. Sign in at `/recruiter/login` and choose Exams → Questions. See the [monitoring guide and test report](docs/exam-monitoring.md) for setup, browser limitations, risk weights, reviewer decisions, appeals and scheduled evidence deletion. New standard attempts at `/candidate/start` and invitations at `/exam/<examId>` share the same exam and monitoring pages. Inspect attempts at `/recruiter/evidence`. The separate workspace and screen-recording rules below apply to legacy sessions only.
 
 ## 1. Project Overview
 

@@ -18,13 +18,19 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",
-    "evidence:purge": "tsx prisma/purge-events.ts"
+    "evidence:purge": "tsx prisma/purge-events.ts",
+    "predev": "node vision/setup.mjs",
+    "prebuild": "node vision/setup.mjs",
+    "prebuild:e2e": "node vision/setup.mjs",
+    "vision:evaluate": "node --import tsx vision/evaluate.ts"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.22-rc.20250304",
     "@prisma/client": "5.22.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0",
     "next": "15.1.0",
+    "onnxruntime-node": "1.21.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "sharp": "0.33.5",
@@ -37,6 +43,7 @@
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.1",
     "autoprefixer": "^10.4.20",
+    "esbuild": "0.28.2",
     "postcss": "^8.4.49",
     "prisma": "5.22.0",
     "tailwindcss": "^3.4.15",

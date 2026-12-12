@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useExamFocusLock } from "./useExamFocusLock";
+import { VisionSampler } from "./VisionSampler";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 import {
   browserPolicy as policy,
   type Signal,
   type ProctoringConfig,
 } from "@/config/proctoring";
-import { stopAllProctoringStreams } from "@/lib/proctoring/mediaStreamStore";
+import {
+  getActiveScreenStream,
+  requestScreenShareStream,
+  stopAllProctoringStreams,
+} from "@/lib/proctoring/mediaStreamStore";
 
 function capture(video: HTMLVideoElement | null) {
   if (!video || video.readyState < 2) return;
@@ -34,14 +40,27 @@ export function ExamMonitor({
   save: () => Promise<void>;
   onDrop: (active: boolean) => void;
 }) {
+  const { paused, resume } = useExamFocusLock(
+    sessionId,
+    config.tabSwitch.enabled,
+  );
   const [message, setMessage] = useState("");
-  const [fullscreen, setFullscreen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(
+    () => !!document.fullscreenElement,
+  );
+  const [screenLost, setScreenLost] = useState(false);
+  const notify = useCallback((text: string) => {
+    setMessage((previous) =>
+      previous && !previous.includes(text) ? previous + " " + text : text,
+    );
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
     let blurTimer = 0;
     let lost = false;
     let extended = false;
+    let interrupted = false;
 
     async function report(kind: Signal) {
       const snapshot =
@@ -73,7 +92,7 @@ export function ExamMonitor({
           const countText = config.tabSwitch.enabled
             ? ` Hidden page count ${count} of ${config.tabSwitch.maxViolations}.`
             : "";
-          setMessage(
+          notify(
             policy.signals[kind][2] +
               "." +
               countText +
@@ -91,7 +110,9 @@ export function ExamMonitor({
         "visibilitychange",
         () => {
           clearTimeout(blurTimer);
-          if (document.hidden) void report("HIDDEN");
+          if (document.hidden) {
+            void report("HIDDEN");
+          }
         },
         options,
       );
@@ -140,6 +161,12 @@ export function ExamMonitor({
       if (config.tabSwitch.enabled && current && !extended)
         void report("MULTIPLE_DISPLAYS");
       extended = current;
+      if (config.screenShareRequired) {
+        const missing = !getActiveScreenStream();
+        if (missing && !interrupted) void report("SCREEN_LOST");
+        interrupted = missing;
+        setScreenLost(missing);
+      }
       if (config.cameraRequired) {
         const track = (
           video.current?.srcObject as MediaStream | null
@@ -156,43 +183,89 @@ export function ExamMonitor({
       clearTimeout(blurTimer);
       clearInterval(poll);
     };
-  }, [config, sessionId, token, video, save, onDrop]);
+  }, [config, sessionId, token, video, save, onDrop, notify]);
 
   return (
     <>
-      {config.fullscreenRequired && !fullscreen && (
+      {screenLost && (
         <button
-          className="bg-indigo-700 p-2"
+          className="bg-amber-800 p-2 text-sm"
           onClick={async () => {
             try {
-              await document.documentElement.requestFullscreen();
+              await requestScreenShareStream();
+              setScreenLost(false);
             } catch {
-              setMessage(
-                "Fullscreen unavailable. Please notify your recruiter.",
+              notify(
+                "Unable to resume screen sharing. Check your browser permissions.",
               );
             }
           }}
         >
-          Enter required fullscreen
+          Resume screen sharing
         </button>
       )}
-      {message && (
+      <VisionSampler
+        onAlert={notify}
+        config={config}
+        video={video}
+        sessionId={sessionId}
+        token={token}
+      />
+      {paused || (config.fullscreenRequired && !fullscreen) ? (
         <dialog
           ref={(node) => {
             if (node && !node.open) node.showModal();
           }}
-          onCancel={() => setMessage("")}
-          className="rounded-xl bg-slate-900 text-white p-6 max-w-md"
+          onCancel={(e) => e.preventDefault()}
+          className="bg-slate-900 text-white rounded-xl p-6 backdrop:bg-slate-950 max-w-sm"
         >
-          <h2 className="font-bold">Monitoring notice</h2>
-          <p className="my-4">{message}</p>
+          <h2 className="font-bold">Exam locked</h2>
+          <p className="my-4">
+            Return to the exam window to continue. The timer is still running.
+          </p>
+          <p role="status" data-testid="lock-notice">
+            {message}
+          </p>
           <button
-            className="bg-indigo-600 px-4 py-2 rounded"
-            onClick={() => setMessage("")}
+            className="bg-indigo-600 p-3 rounded mt-4"
+            onClick={async () => {
+              if (document.hidden || !document.hasFocus()) return;
+              try {
+                if (config.fullscreenRequired && !document.fullscreenElement)
+                  await document.documentElement.requestFullscreen();
+                setMessage("");
+                resume();
+              } catch {
+                setMessage(
+                  "Fullscreen unavailable. Contact the recruiter for assistance.",
+                );
+              }
+            }}
           >
-            Continue exam
+            {config.fullscreenRequired ? "Resume in fullscreen" : "Resume exam"}
           </button>
         </dialog>
+      ) : (
+        message && (
+          <dialog
+            ref={(node) => {
+              if (node && !node.open) node.showModal();
+            }}
+            onCancel={() => setMessage("")}
+            className="rounded-xl bg-slate-900 text-white p-6 max-w-md"
+          >
+            <h2 data-testid="anomaly-popup" className="font-bold">
+              Monitoring notice
+            </h2>
+            <p className="my-4">{message}</p>
+            <button
+              className="bg-indigo-600 px-4 py-2 rounded"
+              onClick={() => setMessage("")}
+            >
+              Continue exam
+            </button>
+          </dialog>
+        )
       )}
     </>
   );

@@ -186,6 +186,9 @@ export default function ReviewerSessionsRosterPage() {
               activity alerts, and review captured snapshots & screen
               recordings.
             </p>
+            <Link className="inline-block mt-3 text-sm text-indigo-300 hover:underline" href="/recruiter/exams">
+              Manage exams and add questions (recruiter or admin sign-in)
+            </Link>
           </div>
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { JoinExam } from "@/components/JoinExam";
 import Link from "next/link";
 import {
   ShieldCheck,
@@ -33,17 +34,17 @@ export default function HomePage() {
               Recruiter Console
             </Link>
             <Link
-              href="/reviewer/sessions"
+              href="/recruiter/evidence"
               className="text-sm text-slate-300 hover:text-white px-3 py-1.5 rounded-md border border-slate-800 hover:border-slate-700 transition-colors flex items-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5 text-slate-400" />
               Reviewer Portal
             </Link>
             <Link
-              href="/candidate/start"
+              href="#join"
               className="text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded-md transition-colors"
             >
-              Start Assessment
+              Join exam
             </Link>
           </nav>
         </div>
@@ -58,32 +59,28 @@ export default function HomePage() {
           </div>
 
           <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-white leading-tight mb-6">
-            Technical Coding Evaluation with{" "}
+            Online exams with{" "}
             <span className="text-indigo-400">Transparent Integrity</span>
           </h1>
 
-          <p className="text-lg text-slate-400 leading-relaxed mb-8 max-w-2xl">
-            Complete a 15-minute algorithmic coding assessment in Python,
-            JavaScript, or Java. Built with authoritative server timing,
-            privacy-first telemetry, and resilient offline submission recovery.
-          </p>
-
+          <JoinExam />
+          <p className="mb-3 text-slate-400">No invitation? Start the standard 15-minute coding exam.</p>
           <div className="flex flex-wrap items-center gap-4 mb-14">
             <Link
               href="/candidate/start"
               data-testid="landing-start-btn"
               className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-3 rounded-lg shadow-lg shadow-indigo-600/20 transition-all"
             >
-              Enter Candidate Onboarding
+              Start standard exam
               <ArrowRight className="w-4 h-4" />
             </Link>
 
             <Link
-              href="/reviewer/sessions"
+              href="/recruiter/evidence"
               data-testid="landing-reviewer-btn"
               className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 font-medium px-6 py-3 rounded-lg transition-colors"
             >
-              Open Reviewer Audit Dashboard
+              Review exam evidence
             </Link>
           </div>
         </div>

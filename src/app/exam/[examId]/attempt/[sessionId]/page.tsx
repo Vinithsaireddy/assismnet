@@ -84,6 +84,7 @@ export default function CandidateExamWorkspacePage() {
   const [submitting, setSubmitting] = useState(false);
   const [locked, setLocked] = useState(false);
   const [ready,setReady]=useState(false);
+  const [cameraError,setCameraError]=useState("");
   const [cameraActive, setCameraActive] = useState(false);
 
   const tokenRef = useRef("");
@@ -174,6 +175,11 @@ export default function CandidateExamWorkspacePage() {
         if (cancelled) return;
 
         const loaded = data as AttemptViewPayload;
+        if(loaded.exam.id!==examId || loaded.sessionId!==sessionId){
+          setAuthError("This attempt belongs to a different exam.");
+          setLoading(false);
+          return;
+        }
         if (loaded.status !== "IN_PROGRESS") {
           stopAllProctoringStreams();
           router.replace(
@@ -225,7 +231,10 @@ export default function CandidateExamWorkspacePage() {
             (await requestCameraStream().catch(() => null));
           if (stream && !cancelled) {
             setCameraActive(true);
-            if (camVideoRef.current) camVideoRef.current.srcObject = stream;
+            if (camVideoRef.current) {
+              camVideoRef.current.srcObject = stream;
+              void camVideoRef.current.play().catch(()=>setCameraActive(false));
+            }
           }
         }
         if (!cancelled) setReady(true);
@@ -241,7 +250,7 @@ export default function CandidateExamWorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [router, sessionId]);
+  }, [router, sessionId, examId]);
 
   // Attach camera stream once video mounts
   useEffect(() => {
@@ -487,6 +496,17 @@ export default function CandidateExamWorkspacePage() {
                 </span>
                 <span>{cameraActive ? "ON" : "OFF"}</span>
               </div>
+              {!cameraActive && <button className="px-2 py-1 text-xs text-indigo-200" onClick={async()=>{
+                try{
+                  const stream=await requestCameraStream();
+                  const video=camVideoRef.current;
+                  if(!video)return;
+                  video.srcObject=stream;
+                  await video.play();
+                  setCameraActive(true);setCameraError("");
+                }catch{setCameraError("Check camera permissions and retry.")}
+              }}>Reconnect camera</button>}
+              {cameraError && <p className="text-xs text-amber-300">{cameraError}</p>}
               <video
                 ref={camVideoRef}
                 autoPlay

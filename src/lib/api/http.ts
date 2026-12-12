@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ServiceError } from "@/services/assessmentService";
+import { isServiceError, ServiceError } from "@/services/assessmentService";
 import {
   REVIEWER_COOKIE_NAME,
   verifyReviewerAuthHeaderOrCookie,
@@ -55,7 +55,7 @@ export function assertReviewerAuthorized(req: NextRequest): void {
 }
 
 export function handleApiError(err: unknown): NextResponse {
-  if (err instanceof ServiceError) {
+  if (isServiceError(err)) {
     return NextResponse.json(
       {
         error: {

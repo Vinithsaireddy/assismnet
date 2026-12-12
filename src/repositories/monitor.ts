@@ -1,3 +1,5 @@
+import { vision } from "@/config/vision";
+import type { Alert } from "@/lib/proctoring/tracker";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import sharp from "sharp";
@@ -33,28 +35,28 @@ export async function prepareEvent(raw: unknown, p: ProctoringConfig) {
     MULTIPLE_DISPLAYS: p.tabSwitch.enabled,
     FULLSCREEN_EXIT: p.fullscreenRequired,
     CAMERA_LOST: p.cameraRequired,
+    SCREEN_LOST:p.screenShareRequired,
     COPY: true,
     PASTE: true,
     CONTEXT_MENU: true,
   };
   if (!enabled[kind] || (snapshot && !p.cameraRequired))
     throw new ServiceError(400, "DISABLED", "Monitoring disabled");
-  let image: Buffer | null = null;
-  if (snapshot) {
-    try {
-      const frame = sharp(Buffer.from(snapshot.split(",")[1], "base64"), {
-        limitInputPixels: 640 * 480,
-      });
-      if ((await frame.metadata()).format !== "jpeg") throw Error();
-      image = await frame
-        .resize({ width: 320, height: 240, fit: "inside" })
-        .jpeg()
-        .toBuffer();
-    } catch {
-      throw new ServiceError(400, "BAD_IMAGE", "Invalid JPEG");
-    }
+  return { kind, image: snapshot ? await decodeImage(snapshot) : null };
+}
+export async function decodeImage(snapshot: string) {
+  try {
+    const frame = sharp(Buffer.from(snapshot.split(",")[1], "base64"), {
+      limitInputPixels: 640 * 480,
+    });
+    if ((await frame.metadata()).format !== "jpeg") throw Error();
+    return await frame
+      .resize({ width: 320, height: 240, fit: "inside" })
+      .jpeg()
+      .toBuffer();
+  } catch {
+    throw new ServiceError(400, "BAD_IMAGE", "Invalid JPEG");
   }
-  return { kind, image };
 }
 
 function digest(row: Record<string, unknown>) {
@@ -82,13 +84,50 @@ export class Monitor {
     private db: DatabaseSync,
     private now: Date,
   ) {
+    db.prepare("DELETE FROM VisionHealth WHERE purgeAt<=?").run(
+      now.toISOString(),
+    );
     db.prepare("DELETE FROM ExamEvent WHERE purgeAt<=?").run(now.toISOString());
+  }
+
+  health(sessionId: string) {
+    return (
+      this.db
+        .prepare(
+          "SELECT samples,lastSample,faceState,phoneState FROM VisionHealth WHERE sessionId=?",
+        )
+        .get(sessionId) ?? null
+    );
+  }
+
+  sample(
+    sessionId: string,
+    faceState: string,
+    phoneState: string,
+    retentionDays: number,
+  ) {
+    const now = this.now.toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO VisionHealth(sessionId,samples,lastSample,faceState,phoneState,purgeAt)
+      SELECT id,1,?,?,?,? FROM AssessmentSession WHERE id=? AND status='IN_PROGRESS' AND expiresAt>?
+      ON CONFLICT(sessionId) DO UPDATE SET samples=samples+1,lastSample=excluded.lastSample,
+        faceState=excluded.faceState,phoneState=excluded.phoneState,purgeAt=excluded.purgeAt`,
+      )
+      .run(
+        now,
+        faceState,
+        phoneState,
+        new Date(+this.now + retentionDays * 86400000).toISOString(),
+        sessionId,
+        now,
+      );
   }
 
   summary(sessionId: string) {
     const row = this.db
       .prepare(
-        `SELECT count(*) n, sum(counted) switches,
+        `SELECT count(*) n, sum(counted) switches, max(updated) lastReview,
       sum(CASE WHEN decision='Dismiss' THEN 0 ELSE points END) score
       FROM ExamEvent LEFT JOIN ExamReview ON eventId=id WHERE sessionId=?`,
       )
@@ -97,6 +136,7 @@ export class Monitor {
     return {
       riskScore,
       evidenceCount: Number(row.n),
+      lastReview: row.lastReview as string | null,
       tabSwitchCount: Number(row.switches),
       riskLevel:
         riskScore >= policy.critical
@@ -115,8 +155,10 @@ export class Monitor {
     examId: string,
     candidateId: string,
     p: ProctoringConfig,
-    { kind, image }: Awaited<ReturnType<typeof prepareEvent>>,
+    event:
+      Awaited<ReturnType<typeof prepareEvent>> | (Alert & { image: Buffer }),
   ) {
+    const { kind, image } = event;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const created = this.now.toISOString();
@@ -134,7 +176,14 @@ export class Monitor {
       const gap = last
         ? +this.now - Date.parse(String(last.created))
         : Infinity;
-      const [weight, confidence, description] = policy.signals[kind];
+      const [weight, confidence, description] =
+        "reason" in event
+          ? ([
+              vision.weights[event.kind],
+              event.confidence,
+              event.reason,
+            ] as const)
+          : policy.signals[event.kind];
       const counted = Number(kind === "HIDDEN");
       const before = this.summary(sessionId);
       const accepted =

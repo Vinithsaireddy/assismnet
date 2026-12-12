@@ -41,3 +41,8 @@ yarn-error.log*
 .vercel
 *.tsbuildinfo
 next-env.d.ts
+.vision-env/
+.vision312/
+__pycache__/
+vision/recordings/
+public/vision/wasm/

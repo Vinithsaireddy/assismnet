@@ -88,6 +88,7 @@ export default function RecruiterExamDetailPage() {
       if (res.ok) {
         const data = await res.json();
         setAttempts(data.attempts || []);
+        if(!search.trim() && statusFilter==="ALL" && resultFilter==="ALL")setAttemptCount(data.attempts.length);
       }
     } finally {
       setAttemptsLoading(false);
@@ -129,6 +130,8 @@ export default function RecruiterExamDetailPage() {
     const data = await res.json();
     if (res.ok && data.exam?.id) {
       router.push(`/recruiter/exams/${data.exam.id}`);
+    } else {
+      setActionError(data.error?.message || "Could not copy exam");
     }
   }
 
@@ -156,12 +159,19 @@ export default function RecruiterExamDetailPage() {
     await loadExam();
   }
 
-  function copyInviteLink() {
-    if (typeof window === "undefined") return;
-    const url = `${window.location.origin}/exam/${examId}`;
-    void navigator.clipboard?.writeText(url);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const [origin,setOrigin]=useState("");
+  useEffect(()=>setOrigin(window.location.origin),[]);
+  const invite=origin+"/exam/"+examId;
+  async function copyInviteLink() {
+    try {
+      await navigator.clipboard.writeText(invite);
+      setActionError(null);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      (document.getElementById("candidate-invite") as HTMLInputElement)?.select();
+      setActionError("Clipboard unavailable. Copy the selected invitation link manually.");
+    }
   }
 
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
@@ -265,7 +275,7 @@ export default function RecruiterExamDetailPage() {
                     </button>
                   )}
 
-                  {locked && (
+                  {(locked || exam.status==="ARCHIVED") && (
                     <button
                       type="button"
                       data-testid="clone-exam-btn"
@@ -273,12 +283,18 @@ export default function RecruiterExamDetailPage() {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium"
                     >
                       <Copy className="w-3.5 h-3.5" />
-                      Clone to New Version
+                      Create editable copy
                     </button>
                   )}
                 </div>
               </div>
 
+              {exam.status==="PUBLISHED" && <section className="rounded-xl border border-indigo-500/30 bg-slate-900 p-4 space-y-2">
+                <label htmlFor="candidate-invite" className="font-medium">Candidate invitation</label>
+                <input id="candidate-invite" value={invite} readOnly onFocus={e=>e.target.select()} className="w-full bg-slate-950 p-2 rounded text-sm text-indigo-200"/>
+                <p className="text-xs text-slate-300">Share this link or exam code <code>{examId}</code>. Candidates join without a recruiter login. View evidence under Attempts &amp; Results.</p>
+                {origin && (!origin.startsWith("https:") || /localhost|127\.0\.0\.1/.test(origin)) && <p className="text-xs text-amber-300">For another device, open this deployment through a reachable HTTPS address before copying. Localhost only works on this computer.</p>}
+              </section>}
               {actionError && (
                 <div
                   role="alert"
@@ -320,8 +336,8 @@ export default function RecruiterExamDetailPage() {
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <p className="text-xs text-slate-400">
-                      {locked
-                        ? "Questions are locked because candidates have already started this exam."
+                      {locked || exam.status==="ARCHIVED"
+                        ? "This version is locked. Create an editable copy to add questions, then publish and share its new link."
                         : "Add single/multi MCQ, descriptive, or coding questions."}
                     </p>
                     {!locked && exam.status !== "ARCHIVED" && (
@@ -552,13 +568,14 @@ export default function RecruiterExamDetailPage() {
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-right space-x-2">
+                                <Link href={`/recruiter/evidence/${a.sessionId}`} data-testid={`inspect-evidence-${a.sessionId}`} className="inline-block py-2 text-indigo-300 underline">Inspect Proctoring Evidence</Link>
                                 <Link
                                   href={`/recruiter/attempts/${a.sessionId}`}
                                   data-testid={`grade-attempt-${a.sessionId}`}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
-                                  Grade & Inspect
+                                  Grade & Inspect · {a.evidenceCount} events
                                 </Link>
                               </td>
                             </tr>

@@ -1,5 +1,7 @@
 "use client";
 
+import { useExamFocusLock } from "@/components/useExamFocusLock";
+
 import React, {
   useEffect,
   useRef,
@@ -124,6 +126,9 @@ export default function CandidateAssessmentWorkspacePage() {
   const liveScreenVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Strict Proctoring Warnings, Vision Alerts & Evidence Counters
+  const { paused, resume } = useExamFocusLock(
+    sessionId, sessionState?.status === "IN_PROGRESS" && !isWorkspaceLocked
+  );
   const [tabStrikes, setTabStrikes] = useState<number>(0);
   const [tabWarningBanner, setTabWarningBanner] = useState<string | null>(null);
   const [pasteWarningBanner, setPasteWarningBanner] = useState<string | null>(
@@ -1327,26 +1332,23 @@ export default function CandidateAssessmentWorkspacePage() {
         </div>
       )}
 
-      {/* Tab-Switch Strike Warning Banner */}
-      {tabWarningBanner && (
-        <div
-          role="alert"
-          data-testid="tab-warning-banner"
-          className="px-4 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-xs sm:text-sm flex items-center justify-between gap-3 shrink-0"
+      {paused && (
+        <dialog
+          ref={(node) => { if (node && !node.open) node.showModal(); }}
+          onCancel={(event) => event.preventDefault()}
+          aria-labelledby="focus-lock-title"
+          className="max-w-sm rounded-xl bg-slate-900 p-6 text-white backdrop:bg-slate-950"
         >
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>{tabWarningBanner}</span>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss tab warning"
-            onClick={() => setTabWarningBanner(null)}
-            className="text-amber-300 hover:text-white"
-          >
-            <X className="w-4 h-4" />
+          <h2 id="focus-lock-title" className="text-lg font-semibold">Exam locked</h2>
+          <p className="my-4">Return to this window and resume to continue. The exam timer is still running.</p>
+          <p data-testid="tab-warning-banner" role="alert" className="text-sm text-amber-300">
+            {tabWarningBanner}
+          </p>
+          <button type="button" className="mt-4 rounded-lg bg-indigo-600 px-4 py-2"
+            onClick={() => { resume(); setTabWarningBanner(null); }}>
+            Resume exam
           </button>
-        </div>
+        </dialog>
       )}
 
       {/* External Copy-Paste Blocked Warning Banner */}

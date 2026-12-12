@@ -19,9 +19,10 @@ import {
   type ProctoringConfig,
 } from "@/config/proctoring";
 import {
-  getActiveCameraStream,
+  getActiveCameraStream, getActiveScreenStream, requestScreenShareStream,
   requestCameraStream,
 } from "@/lib/proctoring/mediaStreamStore";
+import {calibrate,calibration} from "@/lib/proctoring/landmarks";
 import { analyzeRgbaFramePixels } from "@/lib/proctoring/evidenceMonitor";
 import { saveSessionCredentials } from "@/lib/telemetry/storage";
 
@@ -70,6 +71,7 @@ export default function CandidateExamStartPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const [formError, setFormError] = useState<string | null>(null);
+  const [sharing,setSharing]=useState(false);
   const [starting, setStarting] = useState(false);
 
   useEffect(() => {
@@ -93,10 +95,28 @@ export default function CandidateExamStartPage() {
     }
   }, [cameraGranted]);
 
+  async function enterFullscreen(){
+    if(!exam?.proctoring.fullscreenRequired || document.fullscreenElement)return;
+    if(!document.fullscreenEnabled)throw Error("Fullscreen is unavailable on this device. Contact your recruiter.");
+    await document.documentElement.requestFullscreen();
+  }
+
+  async function shareScreen(){
+    setFormError(null);
+    try{
+      const stream=await requestScreenShareStream();
+      stream.getVideoTracks()[0].addEventListener("ended",()=>setSharing(false),{once:true});
+      setSharing(true);
+    }catch{setFormError("Screen sharing was not granted. Select a screen to continue.")}
+  }
+
   async function handleRunCameraCheck() {
     setFormError(null);
+    setCameraCheck(null);
     setCheckingCamera(true);
     try {
+      if(!window.isSecureContext) throw new Error("Camera access requires HTTPS. Ask your recruiter for a secure invitation link.");
+      await enterFullscreen();
       const stream = await requestCameraStream();
       setCameraGranted(true);
       if (videoRef.current) {
@@ -118,10 +138,11 @@ export default function CandidateExamStartPage() {
       );
 
       const video = videoRef.current;
+      if (!video?.videoWidth || !video.videoHeight) throw new Error("Wait for a live camera preview and retry.");
       let brightness = 120;
       let contrast = 32;
-      let faceCheck: CameraCheckResult["faceCheck"] = "PASSED";
-      let message = "Lighting and face visibility look good.";
+      let faceCheck: CameraCheckResult["faceCheck"] = "FAILED";
+      let message = "Camera frame unavailable. Retry the check.";
 
       if (video && video.videoWidth > 0 && video.videoHeight > 0) {
         const canvas = document.createElement("canvas");
@@ -152,38 +173,14 @@ export default function CandidateExamStartPage() {
             message =
               "Camera feed is overexposed/backlit. Adjust lighting and re-check.";
           } else {
-            // Check FaceDetector if browser supports it; otherwise skin-tone cluster check
-            // (with fake-device webdriver allowance so automated Chromium tests pass reliably)
-            let faces: number | null = null;
-            const FaceDetectorCtor = (
-              window as unknown as {
-                FaceDetector?: new (opts?: {
-                  fastMode?: boolean;
-                }) => { detect: (c: HTMLCanvasElement) => Promise<unknown[]> };
-              }
-            ).FaceDetector;
-            if (typeof FaceDetectorCtor === "function") {
-              try {
-                faces = (await new FaceDetectorCtor({ fastMode: true }).detect(
-                  canvas
-                )).length;
-              } catch {
-                faces = null;
-              }
-            }
-
-            if (faces !== null && faces === 0 && !navigator.webdriver) {
-              faceCheck = "FAILED";
-              message =
-                "No face detected in frame. Center yourself in front of the camera and retry.";
-            } else if (
-              faces === null &&
-              metrics.skinToneClusterCount === 0 &&
-              !navigator.webdriver
-            ) {
-              faceCheck = "FAILED";
-              message =
-                "Face not clearly visible. Please face the camera in even lighting and retry.";
+            try{
+              const count=await calibrate(video,examId);
+              if(count!==1){
+                faceCheck="FAILED";
+                message=count && count>1?"Multiple faces visible. Please be alone and retry.":"Center your face in the camera and try again.";
+              }else {faceCheck="PASSED";message="Camera ready. Neutral head position calibrated."; }
+            }catch{
+              faceCheck="PASSED";message="Lighting passed. Face tracking unavailable. You can continue.";
             }
           }
         }
@@ -222,8 +219,16 @@ export default function CandidateExamStartPage() {
       }
     }
 
+    if(!consent){setFormError("Review and accept the monitoring disclosure before starting.");return}
+    if(exam.proctoring.screenShareRequired && !getActiveScreenStream()){
+      setFormError("Please share your screen before starting.");return
+    }
+    if(exam.proctoring.cameraRequired && !getActiveCameraStream()){
+      setFormError("Reconnect your camera and repeat the camera check.");return
+    }
     setStarting(true);
     try {
+      await enterFullscreen();
       const res = await fetch(`/api/public/exams/${examId}/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -231,6 +236,7 @@ export default function CandidateExamStartPage() {
           name: name.trim(),
           email: email.trim(),
           consent,
+          screenGranted:!!getActiveScreenStream(),
           cameraCheck: cameraCheck
             ? {
                 brightness: cameraCheck.brightness,
@@ -255,9 +261,12 @@ export default function CandidateExamStartPage() {
         expiresAt: data.expiresAt,
       });
 
+      const neutral=calibration.get(examId);
+      if(neutral)calibration.set(data.sessionId,neutral);
+      calibration.delete(examId);
       router.replace(`/exam/${examId}/attempt/${data.sessionId}`);
-    } catch {
-      setFormError("Network error starting exam. Please try again.");
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Unable to start exam. Please try again.");
       setStarting(false);
     }
   }
@@ -456,7 +465,7 @@ export default function CandidateExamStartPage() {
                   <p className="text-slate-400 leading-relaxed">
                     {cameraCheck
                       ? cameraCheck.message
-                      : "Verify your webcam, room lighting, and face visibility before entering the exam."}
+                      : "Look straight ahead for a few seconds. Running the check processes your face locally for calibration."}
                   </p>
                   {exam.proctoring.micRequired && micGranted && (
                     <p className="text-emerald-400 flex items-center gap-1">
@@ -482,7 +491,7 @@ export default function CandidateExamStartPage() {
                         Re-run Camera Check
                       </>
                     ) : (
-                      "Run Camera Check"
+                      exam.proctoring.fullscreenRequired?"Enter fullscreen and check camera":"Run Camera Check"
                     )}
                   </button>
                 </div>
@@ -497,10 +506,16 @@ export default function CandidateExamStartPage() {
               What is captured & Proctoring Disclosure
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
+              {exam.proctoring.cameraRequired && (exam.proctoring.face.enabled || exam.proctoring.gaze.enabled || exam.proctoring.phone.enabled) &&
+                <span>During the exam we send up to two webcam frames per second and limited landmark measurements to the exam server for
+                {exam.proctoring.face.enabled && " face count and head pose"}
+                {exam.proctoring.gaze.enabled && " gaze"}
+                {exam.proctoring.phone.enabled && " phone and hand context"} checks. We retain sample counts, last processing time and check availability. Only event images are saved. You can request gaze accommodations from your recruiter. </span>}
+              {exam.proctoring.screenShareRequired && "Screen sharing is required. We check stream availability and log interruptions. No screen video is stored. "}
               Answers are autosaved. We log copy, paste and context menu attempts without clipboard contents.
               {exam.proctoring.clipboard.blockExternalPaste && " Paste is blocked."}
               {exam.proctoring.clipboard.blockRightClick && " Right-click is blocked."}
-              {exam.proctoring.tabSwitch.enabled && " We log hidden pages, sustained focus loss and extended displays where supported."}
+              {exam.proctoring.tabSwitch.enabled && " The exam locks when you leave the window. We log hidden pages, sustained focus loss and extended displays where supported."}
               {exam.proctoring.fullscreenRequired && " Fullscreen is required and exits are logged."}
               {exam.proctoring.tabSwitch.enabled && exam.proctoring.tabSwitch.autoSubmit &&
                 ` After ${exam.proctoring.tabSwitch.maxViolations} hidden page events your saved answers are automatically submitted.`}
@@ -524,6 +539,9 @@ export default function CandidateExamStartPage() {
             </label>
           </div>
 
+          {exam.proctoring.screenShareRequired && <button type="button" onClick={shareScreen} data-testid="exam-screen-share" className="rounded-lg p-3 bg-indigo-600 text-sm w-full" disabled={sharing}>
+            {sharing?"Screen sharing active":"Share screen"}
+          </button>}
           <button
             type="submit"
             data-testid="exam-start-submit-btn"

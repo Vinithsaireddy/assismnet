@@ -10,7 +10,7 @@ export const proctoringConfigSchema = z
     cameraRequired: z.boolean().default(true),
     micRequired: z.boolean().default(false), // permission check only; audio is never recorded
     screenShareRequired: z.boolean().default(false),
-    fullscreenRequired: z.boolean().default(false),
+    fullscreenRequired: z.boolean().default(true),
     tabSwitch: z
       .object({
         enabled: z.boolean().default(true),
@@ -82,6 +82,7 @@ export const browserPolicy = {
     PASTE: [3, 1, "Paste attempted"],
     CONTEXT_MENU: [1, 1, "Context menu requested"],
     MULTIPLE_DISPLAYS: [2, 0.8, "Browser reports an extended display"],
+    SCREEN_LOST: [0, 1, "Screen sharing interrupted"],
     CAMERA_LOST: [0, 1, "Camera stream unavailable"],
   },
 } as const;

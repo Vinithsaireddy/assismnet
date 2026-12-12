@@ -35,30 +35,18 @@ test.describe("Proctored Assessment & Suspicious Evidence End-to-End Flow", () =
     const candidateName = "Neha Verma";
     const solutionCode = `def evaluate_requests(requests, max_requests, window_seconds):\n    # Verified E2E solution\n    return [True for _ in requests]\n`;
 
-    // 1. Open landing & onboarding
+    // Backward compatibility for attempts issued by the original API.
     await page.goto("/");
-    await page.getByTestId("landing-start-btn").click();
-    await expect(page).toHaveURL(/\/candidate\/start/);
-
-    // 2. Verify compulsory camera & screen permission gate
-    await page.getByTestId("input-name").fill(candidateName);
-    await page.getByTestId("input-email").fill(uniqueEmail);
-    await page.getByTestId("checkbox-webcam-consent").check();
-    await page.getByTestId("checkbox-screen-consent").check();
-    await page.getByTestId("start-assessment-submit").click();
-    await expect(page.getByTestId("error-camera-permission")).toBeVisible();
-    await expect(page.getByTestId("error-screen-permission")).toBeVisible();
-
-    // 3. Grant live Camera & Screen Share
-    await page.getByTestId("grant-camera-btn").click();
-    await expect(page.getByTestId("camera-granted-badge")).toBeVisible();
-    await page.getByTestId("grant-screen-btn").click();
-    await expect(page.getByTestId("screen-granted-badge")).toBeVisible();
-
-    await page.getByTestId("start-assessment-submit").click();
-    await expect(page).toHaveURL(/\/candidate\/assessment\/[0-9a-f-]+/);
-    const sessionId = page.url().split("/candidate/assessment/")[1];
-    expect(sessionId).toBeTruthy();
+    const init=await page.request.post("/api/sessions/start",{data:{
+      name:candidateName,email:uniqueEmail,webcamConsent:true,screenConsent:true
+    }});
+    expect(init.status()).toBe(201);
+    const credentials=await init.json();
+    const sessionId=credentials.sessionId;
+    await page.evaluate(creds=>localStorage.setItem("proctor_session_creds_"+creds.sessionId,JSON.stringify(creds)),credentials);
+    await page.goto("/candidate/assessment/"+sessionId);
+    await page.getByTestId("reconnect-media-btn").click();
+    await expect(page.getByTestId("media-reconnect-modal")).toBeHidden();
 
     await expect(page.getByTestId("live-webcam-pip")).toContainText("REC");
 
@@ -113,7 +101,12 @@ test.describe("Proctored Assessment & Suspicious Evidence End-to-End Flow", () =
     await page.getByTestId("stay-in-exam-btn").click();
 
     // 7. Trigger Strike 1 Tab Switch AND stay away > 5 seconds -> triggers Screen Recording + Return Snapshot!
-    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    // Playwright normally makes every page appear focused, even in the background.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const otherTab = await page.context().newPage();
+    await otherTab.bringToFront();
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
     await expect(page.getByTestId("tab-warning-banner")).toContainText(
       "Warning (1/3)"
     );
@@ -122,7 +115,14 @@ test.describe("Proctored Assessment & Suspicious Evidence End-to-End Flow", () =
     await page.waitForTimeout(9300);
 
     // Return to tab -> triggers Return Snapshot!
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.bringToFront();
+    await otherTab.close();
+    await expect(page.getByText("Exam locked")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Exam locked")).toBeVisible();
+    await expect(editor).not.toBeFocused();
+    await page.getByRole("button", { name: "Resume exam" }).click();
+    await expect(page.getByText("Exam locked")).toHaveCount(0);
     await expect(page.getByTestId("vision-warning-banner")).toContainText(
       "Prolonged Tab Absence Recorded"
     );

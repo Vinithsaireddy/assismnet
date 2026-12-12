@@ -159,6 +159,17 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {id:4,name:"attempt_gaze_accommodation",up(db){
+    addColumn(db,"AssessmentSession","gazeDisabled","INTEGER NOT NULL DEFAULT 0");
+  }},
+  {id:5,name:"vision_health",up(db){
+    db.exec(`CREATE TABLE VisionHealth (
+      sessionId TEXT PRIMARY KEY REFERENCES AssessmentSession(id) ON DELETE CASCADE,
+      samples INTEGER NOT NULL, lastSample TEXT NOT NULL, faceState TEXT NOT NULL,
+      phoneState TEXT NOT NULL, purgeAt TEXT NOT NULL
+    );
+    CREATE INDEX visionExpiry ON VisionHealth(purgeAt);`);
+  }},
 ];
 
 export function runMigrations(db: DatabaseSync): void {
