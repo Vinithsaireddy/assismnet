@@ -34,7 +34,11 @@ export function createStableEventId(prefix = "evt"): string {
  */
 export function buildClipboardPastePayload(
   characterCount: number,
-  targetLocation = "code_editor"
+  targetLocation = "code_editor",
+  extraMeta?: {
+    blocked?: boolean;
+    pasteSource?: "INTERNAL_EDITOR" | "EXTERNAL_BLOCKED";
+  }
 ): TelemetryEventPayload {
   const safeCount = Number.isFinite(characterCount)
     ? Math.max(0, Math.floor(characterCount))
@@ -47,27 +51,39 @@ export function buildClipboardPastePayload(
       characterCount: safeCount,
       target: targetLocation,
       privacyRedacted: true,
+      ...(extraMeta?.blocked !== undefined ? { blocked: extraMeta.blocked } : {}),
+      ...(extraMeta?.pasteSource ? { pasteSource: extraMeta.pasteSource } : {}),
     },
   };
 }
 
 /**
- * Builds a synthetic visual heartbeat event payload without capturing real webcam images.
+ * Builds a periodic visual heartbeat event payload reflecting live camera/screen stream status.
  */
 export function buildSyntheticSnapshotPayload(
   sequenceNumber: number,
-  activeLanguage: string
+  activeLanguage: string,
+  streamHealth?: {
+    cameraLive?: boolean;
+    screenLive?: boolean;
+  }
 ): TelemetryEventPayload {
+  const camLive = streamHealth?.cameraLive ?? false;
+  const scrLive = streamHealth?.screenLive ?? false;
   return {
     id: createStableEventId("snap"),
     eventType: "snapshot",
     clientTimestamp: new Date().toISOString(),
     metadata: {
-      snapshotType: "synthetic_canvas_heartbeat",
+      snapshotType: camLive
+        ? "live_webcam_and_screen_heartbeat"
+        : "synthetic_canvas_heartbeat",
       sequenceNumber,
       activeLanguage,
       frameResolution: "320x240",
-      captureStatus: "MOCK_VERIFIED",
+      cameraLive: camLive,
+      screenLive: scrLive,
+      captureStatus: camLive && scrLive ? "LIVE_VERIFIED" : "FALLBACK_HEARTBEAT",
     },
   };
 }

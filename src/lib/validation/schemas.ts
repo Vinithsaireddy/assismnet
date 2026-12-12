@@ -91,7 +91,7 @@ export const submitSessionSchema = z.object({
     .max(100_000, "Submitted code exceeds maximum payload size of 100KB"),
   language: supportedLanguageSchema,
   submissionSource: z
-    .enum(["MANUAL", "AUTO_EXPIRATION"])
+    .enum(["MANUAL", "AUTO_EXPIRATION", "AUTO_VIOLATION"])
     .optional()
     .default("MANUAL"),
   metadata: z.record(z.unknown()).optional(),

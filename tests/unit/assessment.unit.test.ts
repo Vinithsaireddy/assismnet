@@ -20,6 +20,10 @@ import { analyzeIntegrityEvents } from "@/lib/flags/analyzer";
 import { InMemorySessionRepository } from "@/repositories/inMemorySessionRepository";
 import { AssessmentService, ServiceError } from "@/services/assessmentService";
 import { hashSessionToken, verifySessionToken, generateSessionToken } from "@/lib/auth/token";
+import {
+  evaluateEditorPaste,
+  evaluateTabSwitchStrike,
+} from "@/lib/proctoring/pasteAndTabGuard";
 import type { IntegrityEventEntity } from "@/types/assessment";
 
 describe("1-3. Candidate Input, Email, and Consent Validation", () => {
@@ -387,5 +391,54 @@ describe("12-13. Session Lifecycle, Token Hashing, and Submission Idempotency", 
       language: "rust",
     });
     expect(unsupportedLang.success).toBe(false);
+  });
+});
+
+describe("14. Strict Proctoring Controls: Internal vs External Paste & 3-Strike Tab Auto-Submit", () => {
+  it("allows pasting code copied internally from the editor while blocking external pastes", () => {
+    const internalSnippet = "    window.append(timestamp)\n    return True";
+
+    // External paste when nothing was copied inside editor -> BLOCKED
+    const blocked1 = evaluateEditorPaste("import os; os.system('ls')", null);
+    expect(blocked1.allowed).toBe(false);
+    expect(blocked1.source).toBe("EXTERNAL_BLOCKED");
+    expect(blocked1.characterCount).toBe(26);
+
+    // Internal copy-paste matching editor selection -> ALLOWED
+    const allowedInternal = evaluateEditorPaste(
+      internalSnippet,
+      internalSnippet
+    );
+    expect(allowedInternal.allowed).toBe(true);
+    expect(allowedInternal.source).toBe("INTERNAL_EDITOR");
+
+    // External clipboard overwrote OS clipboard with different text -> BLOCKED
+    const blocked2 = evaluateEditorPaste(
+      "def external_answer(): pass",
+      internalSnippet
+    );
+    expect(blocked2.allowed).toBe(false);
+    expect(blocked2.source).toBe("EXTERNAL_BLOCKED");
+  });
+
+  it("issues 3 progressive tab-switch warnings and triggers auto-submit on the 4th strike", () => {
+    const s1 = evaluateTabSwitchStrike(1, 3);
+    expect(s1.shouldAutoSubmit).toBe(false);
+    expect(s1.remainingChances).toBe(2);
+    expect(s1.warningMessage).toContain("2 chances remaining");
+
+    const s2 = evaluateTabSwitchStrike(2, 3);
+    expect(s2.shouldAutoSubmit).toBe(false);
+    expect(s2.remainingChances).toBe(1);
+    expect(s2.warningMessage).toContain("1 chance remaining");
+
+    const s3 = evaluateTabSwitchStrike(3, 3);
+    expect(s3.shouldAutoSubmit).toBe(false);
+    expect(s3.remainingChances).toBe(0);
+    expect(s3.warningMessage).toContain("Final Warning (3/3)");
+
+    const s4 = evaluateTabSwitchStrike(4, 3);
+    expect(s4.shouldAutoSubmit).toBe(true);
+    expect(s4.remainingChances).toBe(0);
   });
 });

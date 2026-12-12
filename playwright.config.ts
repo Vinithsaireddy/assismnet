@@ -1,8 +1,6 @@
 import fs from "fs";
 import { defineConfig, devices } from "@playwright/test";
 
-// Portable browser resolution: uses installed Google Chrome channel when available
-// without hardcoding OS-specific paths, falling back cleanly to Playwright bundled Chromium.
 const hasSystemChrome =
   process.platform === "linux"
     ? fs.existsSync("/usr/bin/google-chrome")
@@ -25,6 +23,13 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         ...(hasSystemChrome ? { channel: "chrome" } : {}),
+        launchOptions: {
+          args: [
+            "--use-fake-ui-for-media-stream",
+            "--use-fake-device-for-media-stream",
+            "--auto-select-desktop-capture-source=Entire screen",
+          ],
+        },
       },
     },
   ],

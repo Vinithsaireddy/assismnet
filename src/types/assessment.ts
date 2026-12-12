@@ -11,6 +11,7 @@ export type IntegrityEventType =
 export type SubmissionSource =
   | "MANUAL"
   | "AUTO_EXPIRATION"
+  | "AUTO_VIOLATION"
   | "SYSTEM_EXPIRATION";
 
 export interface CandidateEntity {
@@ -91,7 +92,7 @@ export interface SubmitSessionInput {
   sessionToken: string;
   submittedCode: string;
   language: SupportedLanguage;
-  submissionSource?: "MANUAL" | "AUTO_EXPIRATION";
+  submissionSource?: "MANUAL" | "AUTO_EXPIRATION" | "AUTO_VIOLATION";
   metadata?: Record<string, unknown>;
 }
 

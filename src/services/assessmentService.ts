@@ -325,7 +325,11 @@ export class AssessmentService {
       language,
       submittedAt: now,
       submissionSource:
-        submissionSource === "AUTO_EXPIRATION" ? "AUTO_EXPIRATION" : "MANUAL",
+        submissionSource === "AUTO_EXPIRATION"
+          ? "AUTO_EXPIRATION"
+          : submissionSource === "AUTO_VIOLATION"
+          ? "AUTO_VIOLATION"
+          : "MANUAL",
     });
 
     if (!finalized) {

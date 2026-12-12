@@ -433,15 +433,32 @@ export default function ReviewerSessionAuditDetailPage() {
                               <strong className="text-white">
                                 {String(ev.metadata?.characterCount ?? 0)}
                               </strong>{" "}
-                              • target: {String(ev.metadata?.target ?? "editor")}{" "}
+                              • source:{" "}
+                              <strong
+                                className={
+                                  ev.metadata?.blocked
+                                    ? "text-rose-300"
+                                    : "text-emerald-300"
+                                }
+                              >
+                                {ev.metadata?.blocked
+                                  ? "EXTERNAL_BLOCKED"
+                                  : String(
+                                      ev.metadata?.pasteSource ?? "ALLOWED"
+                                    )}
+                              </strong>{" "}
                               (content redacted)
                             </span>
                           ) : ev.eventType === "snapshot" ? (
                             <span>
                               heartbeat #{String(ev.metadata?.sequenceNumber ?? "?")} •{" "}
                               {String(
-                                ev.metadata?.snapshotType ?? "synthetic_heartbeat"
-                              )}
+                                ev.metadata?.snapshotType ?? "heartbeat"
+                              )}{" "}
+                              {ev.metadata?.cameraLive !== undefined &&
+                                `• cam:${ev.metadata.cameraLive ? "ON" : "OFF"} • screen:${
+                                  ev.metadata.screenLive ? "ON" : "OFF"
+                                }`}
                             </span>
                           ) : (
                             <span>

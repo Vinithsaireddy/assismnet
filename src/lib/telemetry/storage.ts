@@ -11,13 +11,14 @@ export interface PendingSubmissionRecovery {
   sessionId: string;
   submittedCode: string;
   language: SupportedLanguage;
-  submissionSource: "MANUAL" | "AUTO_EXPIRATION";
+  submissionSource: "MANUAL" | "AUTO_EXPIRATION" | "AUTO_VIOLATION";
   failedAt: string;
 }
 
 const TOKEN_KEY_PREFIX = "proctor_session_creds_";
 const RECOVERY_KEY_PREFIX = "proctor_pending_submit_";
 const DRAFT_KEY_PREFIX = "proctor_code_draft_";
+const TAB_STRIKES_KEY_PREFIX = "proctor_tab_strikes_";
 
 export function saveSessionCredentials(creds: StoredSessionCredentials): void {
   if (typeof window === "undefined") return;
@@ -107,6 +108,31 @@ export function clearPendingSubmissionRecovery(sessionId: string): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(`${RECOVERY_KEY_PREFIX}${sessionId}`);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadTabSwitchStrikes(sessionId: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.localStorage.getItem(
+      `${TAB_STRIKES_KEY_PREFIX}${sessionId}`
+    );
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 ? Math.floor(num) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveTabSwitchStrikes(sessionId: string, count: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${TAB_STRIKES_KEY_PREFIX}${sessionId}`,
+      String(Math.max(0, Math.floor(count)))
+    );
   } catch {
     // Ignore
   }

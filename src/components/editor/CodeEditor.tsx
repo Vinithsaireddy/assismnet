@@ -1,14 +1,18 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import type { SupportedLanguage } from "@/types/assessment";
+import {
+  evaluateEditorPaste,
+  type PasteGuardDecision,
+} from "@/lib/proctoring/pasteAndTabGuard";
 
 interface CodeEditorProps {
   code: string;
   language: SupportedLanguage;
   disabled?: boolean;
   onChange: (newCode: string) => void;
-  onPasteDetected: (characterCount: number) => void;
+  onPasteEvaluated: (decision: PasteGuardDecision) => void;
 }
 
 export function CodeEditor({
@@ -16,8 +20,10 @@ export function CodeEditor({
   language,
   disabled = false,
   onChange,
-  onPasteDetected,
+  onPasteEvaluated,
 }: CodeEditorProps) {
+  const internalCopiedBufferRef = useRef<string | null>(null);
+
   const lines = code.split("\n");
   const lineCount = Math.max(1, lines.length);
 
@@ -38,19 +44,47 @@ export function CodeEditor({
     }
   }
 
+  function recordInternalCopyOrCut(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    try {
+      const target = e.currentTarget;
+      const start = target.selectionStart ?? 0;
+      const end = target.selectionEnd ?? 0;
+      if (end > start) {
+        const selected = target.value.substring(start, end);
+        internalCopiedBufferRef.current = selected;
+      }
+    } catch {
+      // Ignore selection read errors
+    }
+  }
+
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     try {
       if (disabled) {
         e.preventDefault();
         return;
       }
-      // Privacy requirement: measure character length ONLY; never persist raw text
+
       const pastedText = e.clipboardData?.getData("text/plain") ?? "";
-      const charCount = typeof pastedText === "string" ? pastedText.length : 0;
-      onPasteDetected(charCount);
+      const decision = evaluateEditorPaste(
+        pastedText,
+        internalCopiedBufferRef.current
+      );
+
+      if (!decision.allowed) {
+        // Block external paste completely!
+        e.preventDefault();
+      }
+
+      onPasteEvaluated(decision);
     } catch {
-      // Handle clipboard API restrictions gracefully without crashing editor
-      onPasteDetected(0);
+      // Fail-safe: block uncertain external paste if clipboard API threw error
+      e.preventDefault();
+      onPasteEvaluated({
+        allowed: false,
+        source: "EXTERNAL_BLOCKED",
+        characterCount: 0,
+      });
     }
   }
 
@@ -63,7 +97,9 @@ export function CodeEditor({
         </span>
         <span>
           {lineCount} {lineCount === 1 ? "line" : "lines"} •{" "}
-          {disabled ? "Locked (Read-Only)" : "Tab = 4 spaces"}
+          {disabled
+            ? "Locked (Read-Only)"
+            : "Internal Copy/Paste Allowed • External Paste Blocked"}
         </span>
       </div>
 
@@ -87,7 +123,18 @@ export function CodeEditor({
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onCopy={recordInternalCopyOrCut}
+          onCut={recordInternalCopyOrCut}
           onPaste={handlePaste}
+          onDrop={(e) => {
+            // Prevent drag-and-drop external text bypass!
+            e.preventDefault();
+            onPasteEvaluated({
+              allowed: false,
+              source: "EXTERNAL_BLOCKED",
+              characterCount: e.dataTransfer?.getData("text/plain")?.length ?? 0,
+            });
+          }}
           spellCheck={false}
           autoCapitalize="off"
           autoComplete="off"

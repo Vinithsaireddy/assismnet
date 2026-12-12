@@ -25,10 +25,11 @@ Open `http://localhost:3000` in your browser.
 3. Fill in:
    - **Candidate Full Name:** `Kiran Rao`
    - **Candidate Email Address:** `kiran.rao@example.com`
-4. Review and check both mandatory consent disclosures:
-   - **Webcam / Periodic Visual Heartbeat Consent** (explicitly explains that 30-second synthetic placeholder snapshots are used—no covert camera capture).
-   - **Screen, Window Focus & Clipboard Metadata Consent** (explicitly explains that paste character counts—never clipboard text—are recorded).
-5. Click **Accept & Begin 15-Minute Assessment**.
+4. **Compulsory Hardware Verification:**
+   - Click **Grant Camera Permission** (triggers live browser webcam stream and displays live preview).
+   - Click **Grant Screen Share** (triggers browser screen-sharing prompt and verifies live screen track).
+   - Note that attempting to proceed without granting both permissions is strictly blocked.
+5. Check both mandatory proctoring rules & consent checkboxes and click **Accept & Begin 15-Minute Proctored Exam**.
 
 ---
 
@@ -44,16 +45,17 @@ Open `http://localhost:3000` in your browser.
 
 ---
 
-## Step 3: Triggering Integrity Telemetry (1:00 – 1:25)
+## Step 3: Triggering Strict Proctoring Rules & Telemetry (1:00 – 1:25)
 
-1. **Tab-Switch / Window Blur Telemetry (`integrity_blur` & `integrity_focus`):**
-   - Switch to another browser tab (or click outside the browser window) for 2–3 seconds, then return to the assessment tab.
-   - Repeat 3–4 times if you want to trigger the `> 3 tab switches` review indicator.
-2. **Clipboard Metadata Telemetry (`clipboard_paste`):**
-   - Copy any code snippet longer than 100 characters and paste (`Ctrl+V` / `Cmd+V`) into the editor.
-   - Point out that only `{ characterCount, target: "code_editor", privacyRedacted: true }` is queued—zero raw clipboard text leaves the browser.
-3. **Periodic Visual Heartbeat (`snapshot`):**
-   - Every 30 seconds, notice the header indicator increment (`HB #1` → `HB #2`), enqueuing a synthetic snapshot heartbeat event via the batched `TelemetryQueueManager`.
+1. **Always-On Live Camera & Screen Guard:**
+   - Point out the live picture-in-picture webcam feed (`REC`) in the bottom-right corner and `Cam: ON • Screen: ON` in the header. Stopping either stream immediately locks the editor behind a reconnect modal.
+2. **Internal vs. External Copy-Paste Enforcement (`clipboard_paste`):**
+   - Copy a line inside the code editor and paste it inside the editor — it pastes normally (`INTERNAL_EDITOR`).
+   - Copy text from an external app/website and press `Ctrl+V` / `Cmd+V` in the editor — the paste is **blocked**, a red warning banner appears, and only `{ characterCount, blocked: true, pasteSource: "EXTERNAL_BLOCKED" }` is logged.
+3. **Browser Back-Navigation Lock:**
+   - Click the browser **Back** button — navigation is blocked and a modal explains that leaving requires submitting the exam first.
+4. **3-Strike Tab-Switch Limit & Auto-Submit (`integrity_blur` & `integrity_focus`):**
+   - Switch tabs up to 3 times to observe progressive warnings (`1/3`, `2/3`, `3/3 Final Warning`). If switched a 4th time, the workspace locks and **auto-submits** immediately (`AUTO_VIOLATION`).
 
 ---
 

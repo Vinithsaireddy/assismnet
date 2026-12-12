@@ -45,6 +45,7 @@ export function analyzeIntegrityEvents(
 
   const blurEventIds: string[] = [];
   const largePasteEventIds: string[] = [];
+  const blockedExternalPasteIds: string[] = [];
   const suspiciousSequenceEventIds: string[] = [];
   const corruptEventIds: string[] = [];
 
@@ -112,17 +113,29 @@ export function analyzeIntegrityEvents(
     } else if (ev.eventType === "clipboard_paste") {
       totalPasteEvents++;
       const charCount = Number(parsedMeta?.characterCount ?? 0);
+      const isBlockedExternal =
+        parsedMeta?.blocked === true ||
+        parsedMeta?.pasteSource === "EXTERNAL_BLOCKED";
+
       if (Number.isNaN(charCount) || charCount < 0) {
         isCorrupt = true;
         if (!corruptEventIds.includes(ev.id)) {
           corruptEventIds.push(ev.id);
         }
         flagReasons.push("Invalid paste characterCount metadata");
-      } else if (charCount > LARGE_PASTE_CHAR_THRESHOLD) {
-        largePasteEventIds.push(ev.id);
-        flagReasons.push(
-          `Large clipboard paste (${charCount} characters > ${LARGE_PASTE_CHAR_THRESHOLD})`
-        );
+      } else {
+        if (isBlockedExternal) {
+          blockedExternalPasteIds.push(ev.id);
+          flagReasons.push(
+            `Blocked external clipboard paste attempt (${charCount} characters)`
+          );
+        }
+        if (charCount > LARGE_PASTE_CHAR_THRESHOLD) {
+          largePasteEventIds.push(ev.id);
+          flagReasons.push(
+            `Large clipboard paste (${charCount} characters > ${LARGE_PASTE_CHAR_THRESHOLD})`
+          );
+        }
       }
     } else if (ev.eventType === "snapshot") {
       totalSnapshotEvents++;
@@ -170,14 +183,23 @@ export function analyzeIntegrityEvents(
     });
   }
 
-  // Heuristic 2: Clipboard paste exceeding 100 characters
-  if (largePasteEventIds.length > 0) {
+  // Heuristic 2: Clipboard paste exceeding 100 characters or blocked external paste attempts
+  if (largePasteEventIds.length > 0 || blockedExternalPasteIds.length > 0) {
+    const combinedIds = Array.from(
+      new Set([...largePasteEventIds, ...blockedExternalPasteIds])
+    );
     flags.push({
       code: "LARGE_CLIPBOARD_PASTE",
       severity: "HIGH",
-      title: "Large External Code Paste Detected",
-      description: `${largePasteEventIds.length} paste event(s) exceeded ${LARGE_PASTE_CHAR_THRESHOLD} characters.`,
-      relatedEventIds: largePasteEventIds,
+      title:
+        blockedExternalPasteIds.length > 0
+          ? "Blocked External Copy-Paste Attempt Detected"
+          : "Large External Code Paste Detected",
+      description:
+        blockedExternalPasteIds.length > 0
+          ? `${blockedExternalPasteIds.length} external clipboard paste attempt(s) were blocked (${largePasteEventIds.length} exceeded ${LARGE_PASTE_CHAR_THRESHOLD} chars).`
+          : `${largePasteEventIds.length} paste event(s) exceeded ${LARGE_PASTE_CHAR_THRESHOLD} characters.`,
+      relatedEventIds: combinedIds,
     });
   }
 

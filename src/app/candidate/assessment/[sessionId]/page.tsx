@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+} from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -12,7 +17,10 @@ import {
   CheckCircle2,
   Lock,
   RefreshCw,
-  Eye,
+  Camera,
+  Monitor,
+  ShieldAlert,
+  X,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/CodeEditor";
 import { CountdownTimer } from "@/components/timer/CountdownTimer";
@@ -30,7 +38,21 @@ import {
   savePendingSubmissionRecovery,
   loadPendingSubmissionRecovery,
   clearPendingSubmissionRecovery,
+  loadTabSwitchStrikes,
+  saveTabSwitchStrikes,
 } from "@/lib/telemetry/storage";
+import {
+  getActiveCameraStream,
+  getActiveScreenStream,
+  requestCameraStream,
+  requestScreenShareStream,
+  stopAllProctoringStreams,
+} from "@/lib/proctoring/mediaStreamStore";
+import {
+  evaluateTabSwitchStrike,
+  MAX_TAB_SWITCH_WARNINGS,
+  type PasteGuardDecision,
+} from "@/lib/proctoring/pasteAndTabGuard";
 import type { SessionStatus, SupportedLanguage } from "@/types/assessment";
 
 interface SessionStatePayload {
@@ -69,7 +91,22 @@ export default function CandidateAssessmentWorkspacePage() {
     string | null
   >(null);
 
-  // Monitoring & telemetry indicators
+  // Live Camera & Screen Share state during exam
+  const [cameraActive, setCameraActive] = useState<boolean>(false);
+  const [screenActive, setScreenActive] = useState<boolean>(false);
+  const [mediaPromptError, setMediaPromptError] = useState<string | null>(null);
+  const liveCameraVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Strict Proctoring Warnings & Modals
+  const [tabStrikes, setTabStrikes] = useState<number>(0);
+  const [tabWarningBanner, setTabWarningBanner] = useState<string | null>(null);
+  const [pasteWarningBanner, setPasteWarningBanner] = useState<string | null>(
+    null
+  );
+  const [showBackBlockedModal, setShowBackBlockedModal] =
+    useState<boolean>(false);
+
+  // Monitoring & telemetry queue indicators
   const [pendingTelemetryCount, setPendingTelemetryCount] = useState(0);
   const [telemetrySyncError, setTelemetrySyncError] = useState<string | null>(
     null
@@ -81,6 +118,7 @@ export default function CandidateAssessmentWorkspacePage() {
   const submitInFlightRef = useRef<boolean>(false);
   const latestCodeRef = useRef<string>(code);
   const latestLangRef = useRef<SupportedLanguage>(language);
+  const tabStrikesRef = useRef<number>(0);
 
   useEffect(() => {
     latestCodeRef.current = code;
@@ -90,18 +128,54 @@ export default function CandidateAssessmentWorkspacePage() {
     latestLangRef.current = language;
   }, [language]);
 
-  // Core idempotent submission handler (used by manual submit, auto-expiration, and offline recovery retry)
+  // Attach live camera stream to persistent PiP video element whenever cameraActive or stream updates
+  const syncLiveMediaStreams = useCallback(() => {
+    const camStream = getActiveCameraStream();
+    const scrStream = getActiveScreenStream();
+    const isCamLive = Boolean(camStream);
+    const isScrLive = Boolean(scrStream);
+
+    setCameraActive(isCamLive);
+    setScreenActive(isScrLive);
+
+    if (camStream && liveCameraVideoRef.current) {
+      if (liveCameraVideoRef.current.srcObject !== camStream) {
+        liveCameraVideoRef.current.srcObject = camStream;
+      }
+      const track = camStream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setCameraActive(false);
+      }
+    }
+
+    if (scrStream) {
+      const track = scrStream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setScreenActive(false);
+      }
+    }
+  }, []);
+
+  // Core idempotent submission handler (used by manual submit, auto-expiration, 4th tab strike violation, and back-nav exit modal)
   const executeSubmission = useCallback(
-    async (source: "MANUAL" | "AUTO_EXPIRATION") => {
+    async (
+      source: "MANUAL" | "AUTO_EXPIRATION" | "AUTO_VIOLATION"
+    ) => {
       if (submitInFlightRef.current) return;
       submitInFlightRef.current = true;
       setIsSubmitting(true);
       setSubmissionRecoveryError(null);
+      setShowBackBlockedModal(false);
 
       if (source === "AUTO_EXPIRATION") {
         setIsWorkspaceLocked(true);
         setExpirationNotice(
           "Time has expired (00:00). Your editor is locked and your latest code is being submitted automatically..."
+        );
+      } else if (source === "AUTO_VIOLATION") {
+        setIsWorkspaceLocked(true);
+        setExpirationNotice(
+          `Maximum tab-switch warnings (${MAX_TAB_SWITCH_WARNINGS}/${MAX_TAB_SWITCH_WARNINGS}) exceeded. Workspace locked and auto-submitting your exam...`
         );
       }
 
@@ -109,7 +183,6 @@ export default function CandidateAssessmentWorkspacePage() {
       const payloadLang = latestLangRef.current;
 
       try {
-        // Flush any queued integrity telemetry best-effort without blocking submission on failure
         await telemetryQueueRef.current?.flush().catch(() => undefined);
 
         const res = await fetch("/api/sessions/submit", {
@@ -129,20 +202,22 @@ export default function CandidateAssessmentWorkspacePage() {
         if (res.ok) {
           clearPendingSubmissionRecovery(sessionId);
           setIsWorkspaceLocked(true);
-          router.push(
+          stopAllProctoringStreams();
+          router.replace(
             `/candidate/result/${sessionId}?status=${encodeURIComponent(
-              data.status || (source === "AUTO_EXPIRATION" ? "EXPIRED" : "SUBMITTED")
+              data.status ||
+                (source === "AUTO_EXPIRATION" ? "EXPIRED" : "SUBMITTED")
             )}`
           );
           return;
         }
 
-        // 409 Conflict: Session already finalized (e.g. concurrent auto+manual submit or double-click)
         if (res.status === 409) {
           clearPendingSubmissionRecovery(sessionId);
           setIsWorkspaceLocked(true);
+          stopAllProctoringStreams();
           const existingStatus = data?.error?.details?.status || "SUBMITTED";
-          router.push(
+          router.replace(
             `/candidate/result/${sessionId}?status=${encodeURIComponent(
               existingStatus
             )}`
@@ -150,14 +225,14 @@ export default function CandidateAssessmentWorkspacePage() {
           return;
         }
 
-        // 410 Gone: Server deadline + grace window exceeded
         if (res.status === 410) {
           clearPendingSubmissionRecovery(sessionId);
           setIsWorkspaceLocked(true);
+          stopAllProctoringStreams();
           setExpirationNotice(
             "This assessment session has expired on the server and is now closed."
           );
-          router.push(`/candidate/result/${sessionId}?status=EXPIRED`);
+          router.replace(`/candidate/result/${sessionId}?status=EXPIRED`);
           return;
         }
 
@@ -165,7 +240,6 @@ export default function CandidateAssessmentWorkspacePage() {
           data?.error?.message || `Submission failed (HTTP ${res.status})`
         );
       } catch (err) {
-        // Network drop or transient server failure: preserve local recovery copy!
         savePendingSubmissionRecovery({
           sessionId,
           submittedCode: payloadCode,
@@ -186,7 +260,7 @@ export default function CandidateAssessmentWorkspacePage() {
     [router, sessionId]
   );
 
-  // 1. Load authoritative session state on mount
+  // 1. Load authoritative session state & restore persisted tab strike count on mount
   useEffect(() => {
     let cancelled = false;
 
@@ -201,6 +275,9 @@ export default function CandidateAssessmentWorkspacePage() {
       }
 
       sessionTokenRef.current = creds.sessionToken;
+      const savedStrikes = loadTabSwitchStrikes(sessionId);
+      tabStrikesRef.current = savedStrikes;
+      setTabStrikes(savedStrikes);
 
       try {
         const res = await fetch(`/api/sessions/${sessionId}`, {
@@ -225,10 +302,10 @@ export default function CandidateAssessmentWorkspacePage() {
         const loaded = data as SessionStatePayload;
         setSessionState(loaded);
 
-        // Authoritative server status check: local recovery data never overrides authoritative server finalization
         if (loaded.status !== "IN_PROGRESS") {
           clearPendingSubmissionRecovery(sessionId);
           setIsWorkspaceLocked(true);
+          stopAllProctoringStreams();
           router.replace(
             `/candidate/result/${sessionId}?status=${loaded.status}`
           );
@@ -246,13 +323,25 @@ export default function CandidateAssessmentWorkspacePage() {
         setCode(initialCode);
         setIsLoading(false);
 
-        // Check if there was an unconfirmed submission recovery waiting to retry
+        // Attempt silent auto-reacquisition of camera if page was refreshed and browser remembers permission
+        if (!getActiveCameraStream()) {
+          requestCameraStream()
+            .then(() => {
+              if (!cancelled) syncLiveMediaStreams();
+            })
+            .catch(() => {
+              if (!cancelled) syncLiveMediaStreams();
+            });
+        } else {
+          syncLiveMediaStreams();
+        }
+
         const pendingRecovery = loadPendingSubmissionRecovery(sessionId);
         if (pendingRecovery) {
           setCode(pendingRecovery.submittedCode);
           setLanguage(pendingRecovery.language);
           setSubmissionRecoveryError(
-            "An earlier submission attempt was interrupted before server confirmation. Click Retry Now to finalize."
+            "An earlier submission attempt was interrupted before server confirmation. Click Retry Submission to finalize."
           );
         }
       } catch {
@@ -269,11 +358,59 @@ export default function CandidateAssessmentWorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [router, sessionId]);
+  }, [router, sessionId, syncLiveMediaStreams]);
 
-  // 2. Initialize Integrity Telemetry Listeners (Blur/Focus, VisibilityChange, 30s Synthetic Heartbeat)
+  // Keep video element synced after DOM mounts
+  useEffect(() => {
+    if (!isLoading && sessionState) {
+      syncLiveMediaStreams();
+    }
+  }, [isLoading, sessionState, cameraActive, syncLiveMediaStreams]);
+
+  // 2. Lock Browser Back Navigation while exam is IN_PROGRESS
   useEffect(() => {
     if (!sessionState || sessionState.status !== "IN_PROGRESS" || isWorkspaceLocked) {
+      return;
+    }
+
+    // Push a guard state onto browser history so clicking Back stays on this page and opens modal
+    window.history.pushState(
+      { proctorExamLocked: true },
+      "",
+      window.location.href
+    );
+
+    const handlePopState = () => {
+      // Re-push guard entry immediately so user cannot leave workspace via Back button
+      window.history.pushState(
+        { proctorExamLocked: true },
+        "",
+        window.location.href
+      );
+      setShowBackBlockedModal(true);
+    };
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isWorkspaceLocked, sessionState]);
+
+  // 3. Initialize Integrity Telemetry Listeners + 3-Strike Tab Switch Rule + 30s Live Heartbeat
+  useEffect(() => {
+    if (
+      !sessionState ||
+      sessionState.status !== "IN_PROGRESS" ||
+      isWorkspaceLocked
+    ) {
       return;
     }
 
@@ -289,8 +426,28 @@ export default function CandidateAssessmentWorkspacePage() {
     telemetryQueueRef.current = queue;
     queue.start();
 
+    const handleBlurTransition = (source: string) => {
+      const recorded = queue.recordFocusChange("integrity_blur", source);
+      if (!recorded) return; // Coalesced duplicate event from blur + visibilitychange firing together
+
+      const nextCount = tabStrikesRef.current + 1;
+      tabStrikesRef.current = nextCount;
+      setTabStrikes(nextCount);
+      saveTabSwitchStrikes(sessionId, nextCount);
+
+      const strikeDecision = evaluateTabSwitchStrike(
+        nextCount,
+        MAX_TAB_SWITCH_WARNINGS
+      );
+      setTabWarningBanner(strikeDecision.warningMessage);
+
+      if (strikeDecision.shouldAutoSubmit) {
+        void executeSubmission("AUTO_VIOLATION");
+      }
+    };
+
     const handleWindowBlur = () => {
-      queue.recordFocusChange("integrity_blur", "window.blur");
+      handleBlurTransition("window.blur");
     };
 
     const handleWindowFocus = () => {
@@ -299,9 +456,12 @@ export default function CandidateAssessmentWorkspacePage() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        queue.recordFocusChange("integrity_blur", "document.visibilitychange");
+        handleBlurTransition("document.visibilitychange");
       } else if (document.visibilityState === "visible") {
-        queue.recordFocusChange("integrity_focus", "document.visibilitychange");
+        queue.recordFocusChange(
+          "integrity_focus",
+          "document.visibilitychange"
+        );
       }
     };
 
@@ -309,20 +469,21 @@ export default function CandidateAssessmentWorkspacePage() {
     window.addEventListener("focus", handleWindowFocus);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    // Periodic 30-second synthetic visual snapshot heartbeat
+    // Periodic 30-second visual heartbeat reporting live camera & screen stream state
     let seq = 0;
     const emitHeartbeat = () => {
       seq += 1;
       setHeartbeatCount(seq);
-      const snap = buildSyntheticSnapshotPayload(seq, latestLangRef.current);
+      const snap = buildSyntheticSnapshotPayload(seq, latestLangRef.current, {
+        cameraLive: Boolean(getActiveCameraStream()),
+        screenLive: Boolean(getActiveScreenStream()),
+      });
       queue.enqueue(snap);
     };
 
-    // Emit initial baseline heartbeat after 2 seconds, then strictly every 30 seconds
     const initialHeartbeatTimeout = setTimeout(emitHeartbeat, 2000);
     const heartbeatInterval = setInterval(emitHeartbeat, 30_000);
 
-    // Automatic online recovery retry if an auto-submission failed while offline
     const handleOnlineRecovery = () => {
       const pending = loadPendingSubmissionRecovery(sessionId);
       if (pending && !submitInFlightRef.current) {
@@ -343,7 +504,7 @@ export default function CandidateAssessmentWorkspacePage() {
     };
   }, [executeSubmission, isWorkspaceLocked, sessionId, sessionState]);
 
-  // 3. Debounced server draft sync every 8 seconds when code changes
+  // 4. Debounced server draft sync
   useEffect(() => {
     if (!sessionState || isWorkspaceLocked) return;
     saveLocalDraft(sessionId, language, code);
@@ -370,9 +531,42 @@ export default function CandidateAssessmentWorkspacePage() {
     setCode(existingNextDraft ?? ASSESSMENT_PROBLEM.starterCode[nextLang]);
   }
 
-  function handleEditorPaste(characterCount: number) {
-    const payload = buildClipboardPastePayload(characterCount, "code_editor");
+  function handleEditorPasteEvaluated(decision: PasteGuardDecision) {
+    if (!decision.allowed) {
+      setPasteWarningBanner(
+        `External Copy-Paste Blocked! Pasting code from outside the exam workspace (${decision.characterCount} chars) is strictly prohibited and has been logged. Copying and pasting within your own editor code is allowed.`
+      );
+    }
+
+    const payload = buildClipboardPastePayload(
+      decision.characterCount,
+      "code_editor",
+      {
+        blocked: !decision.allowed,
+        pasteSource: decision.source,
+      }
+    );
     telemetryQueueRef.current?.enqueue(payload);
+  }
+
+  async function handleReconnectMedia() {
+    setMediaPromptError(null);
+    try {
+      if (!getActiveCameraStream()) {
+        await requestCameraStream();
+      }
+      if (!getActiveScreenStream()) {
+        await requestScreenShareStream();
+      }
+      syncLiveMediaStreams();
+    } catch (err) {
+      setMediaPromptError(
+        err instanceof Error
+          ? err.message
+          : "Both Camera and Screen Share permissions must be granted to continue editing."
+      );
+      syncLiveMediaStreams();
+    }
   }
 
   const handleTimerExpired = useCallback(() => {
@@ -400,7 +594,10 @@ export default function CandidateAssessmentWorkspacePage() {
           <h1 className="text-lg font-semibold text-white">
             Workspace Access Denied
           </h1>
-          <p data-testid="workspace-auth-error" className="text-sm text-slate-400">
+          <p
+            data-testid="workspace-auth-error"
+            className="text-sm text-slate-400"
+          >
             {authError || "Session could not be loaded."}
           </p>
           <Link
@@ -414,8 +611,11 @@ export default function CandidateAssessmentWorkspacePage() {
     );
   }
 
+  const mediaGateBlocking =
+    !isWorkspaceLocked && (!cameraActive || !screenActive);
+
   return (
-    <div className="h-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="h-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
       {/* Top Assessment Control Bar */}
       <header className="h-14 px-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between shrink-0 gap-4">
         <div className="flex items-center gap-3 min-w-0">
@@ -431,20 +631,49 @@ export default function CandidateAssessmentWorkspacePage() {
             </span>
           </div>
 
-          {/* Visible Monitoring Indicator */}
+          {/* Visible Live Camera + Screen Share Monitoring Indicator */}
           <div
             data-testid="proctoring-indicator"
-            title="Focus transitions, paste character counts, and 30s synthetic visual heartbeats are active"
-            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs"
+            className={`hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-xs ${
+              cameraActive && screenActive
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                : "bg-rose-500/15 border-rose-500/40 text-rose-300"
+            }`}
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <Eye className="w-3.5 h-3.5" />
-            <span>Proctoring Active</span>
+            <span
+              className={`w-2 h-2 rounded-full ${
+                cameraActive && screenActive
+                  ? "bg-emerald-400 animate-pulse"
+                  : "bg-rose-400"
+              }`}
+            />
+            <Camera className="w-3.5 h-3.5" />
+            <span>Cam: {cameraActive ? "ON" : "OFF"}</span>
+            <span>•</span>
+            <Monitor className="w-3.5 h-3.5" />
+            <span>Screen: {screenActive ? "ON" : "OFF"}</span>
             {heartbeatCount > 0 && (
-              <span className="text-emerald-400/80 font-mono text-[11px]">
+              <span className="opacity-80 font-mono text-[11px]">
                 (HB #{heartbeatCount})
               </span>
             )}
+          </div>
+
+          {/* Tab Switch Strike Counter Badge */}
+          <div
+            data-testid="tab-strikes-badge"
+            className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium ${
+              tabStrikes === 0
+                ? "bg-slate-900 border-slate-700 text-slate-300"
+                : tabStrikes < MAX_TAB_SWITCH_WARNINGS
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                : "bg-rose-500/20 border-rose-500/50 text-rose-300"
+            }`}
+          >
+            <span>
+              Tab Warnings: {Math.min(tabStrikes, MAX_TAB_SWITCH_WARNINGS)}/
+              {MAX_TAB_SWITCH_WARNINGS}
+            </span>
           </div>
 
           {telemetrySyncError && (
@@ -458,7 +687,7 @@ export default function CandidateAssessmentWorkspacePage() {
           )}
         </div>
 
-        {/* Right Controls: Status, Language, Timer, Submit */}
+        {/* Right Controls: Status, Timer, Submit */}
         <div className="flex items-center gap-3 shrink-0">
           <span
             data-testid="session-status-badge"
@@ -493,14 +722,58 @@ export default function CandidateAssessmentWorkspacePage() {
             ) : (
               <>
                 <Send className="w-4 h-4" />
-                Submit Code
+                Submit Exam
               </>
             )}
           </button>
         </div>
       </header>
 
-      {/* Expiration or Offline Recovery Alert Banners */}
+      {/* Tab-Switch Strike Warning Banner */}
+      {tabWarningBanner && (
+        <div
+          role="alert"
+          data-testid="tab-warning-banner"
+          className="px-4 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-xs sm:text-sm flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{tabWarningBanner}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss tab warning"
+            onClick={() => setTabWarningBanner(null)}
+            className="text-amber-300 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* External Copy-Paste Blocked Warning Banner */}
+      {pasteWarningBanner && (
+        <div
+          role="alert"
+          data-testid="paste-warning-banner"
+          className="px-4 py-2.5 bg-rose-500/15 border-b border-rose-500/40 text-rose-200 text-xs sm:text-sm flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{pasteWarningBanner}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss paste warning"
+            onClick={() => setPasteWarningBanner(null)}
+            className="text-rose-300 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Expiration / Auto-Violation Notice */}
       {expirationNotice && (
         <div
           role="alert"
@@ -514,6 +787,7 @@ export default function CandidateAssessmentWorkspacePage() {
         </div>
       )}
 
+      {/* Offline Submission Recovery Banner */}
       {submissionRecoveryError && (
         <div
           role="alert"
@@ -562,7 +836,9 @@ export default function CandidateAssessmentWorkspacePage() {
                 id="language-select"
                 data-testid="language-selector"
                 value={language}
-                disabled={isWorkspaceLocked || isSubmitting}
+                disabled={
+                  isWorkspaceLocked || isSubmitting || mediaGateBlocking
+                }
                 onChange={(e) =>
                   handleLanguageSwitch(e.target.value as SupportedLanguage)
                 }
@@ -579,21 +855,172 @@ export default function CandidateAssessmentWorkspacePage() {
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                 Local Draft Saved
               </span>
-              <span className="hidden sm:inline text-slate-500">
-                Code recorded for human review (not auto-executed)
-              </span>
             </div>
           </div>
 
           <CodeEditor
             code={code}
             language={language}
-            disabled={isWorkspaceLocked || isSubmitting}
+            disabled={isWorkspaceLocked || isSubmitting || mediaGateBlocking}
             onChange={setCode}
-            onPasteDetected={handleEditorPaste}
+            onPasteEvaluated={handleEditorPasteEvaluated}
           />
         </div>
       </main>
+
+      {/* Live Always-On Webcam Feed (Bottom-Right Corner PiP) */}
+      <div
+        data-testid="live-webcam-pip"
+        className="fixed bottom-4 right-4 z-30 w-44 rounded-xl bg-slate-900/95 border border-slate-700 shadow-2xl overflow-hidden"
+      >
+        <div className="px-2.5 py-1 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-medium text-slate-200">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                cameraActive ? "bg-emerald-400 animate-pulse" : "bg-rose-500"
+              }`}
+            />
+            Live Camera
+          </span>
+          <span className="text-slate-400 font-mono">
+            {cameraActive ? "REC" : "OFF"}
+          </span>
+        </div>
+        <div className="h-28 bg-slate-950 flex items-center justify-center">
+          <video
+            ref={liveCameraVideoRef}
+            data-testid="workspace-camera-video"
+            autoPlay
+            playsInline
+            muted
+            className={`w-full h-full object-cover ${
+              cameraActive ? "block" : "hidden"
+            }`}
+          />
+          {!cameraActive && (
+            <span className="text-[11px] text-rose-400 px-2 text-center">
+              Camera Disconnected
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Compulsory Camera & Screen-Share Re-Enable Blocking Modal (e.g., if stopped mid-exam or after page refresh) */}
+      {mediaGateBlocking && (
+        <div
+          data-testid="media-reconnect-modal"
+          className="fixed inset-0 z-40 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6"
+        >
+          <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Camera className="w-5 h-5 text-rose-400" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Camera & Screen Share Required
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Your exam timer continues on the server. Re-enable compulsory
+                  proctoring feeds to unlock the code editor.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs bg-slate-950 p-3.5 rounded-lg border border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-300">Live Webcam Feed</span>
+                <span
+                  className={
+                    cameraActive ? "text-emerald-400 font-medium" : "text-rose-400 font-medium"
+                  }
+                >
+                  {cameraActive ? "Connected" : "Required"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-300">Screen Share Stream</span>
+                <span
+                  className={
+                    screenActive ? "text-emerald-400 font-medium" : "text-rose-400 font-medium"
+                  }
+                >
+                  {screenActive ? "Sharing" : "Required"}
+                </span>
+              </div>
+            </div>
+
+            {mediaPromptError && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                {mediaPromptError}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                type="button"
+                data-testid="reconnect-media-btn"
+                onClick={() => void handleReconnectMedia()}
+                className="flex-1 py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+              >
+                Enable Camera & Screen Share
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeSubmission("MANUAL")}
+                className="py-2.5 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+              >
+                Submit & Exit Exam
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Back Navigation Blocked Modal */}
+      {showBackBlockedModal && !isWorkspaceLocked && (
+        <div
+          data-testid="back-navigation-modal"
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6"
+        >
+          <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5 text-amber-400" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Back Navigation Disabled During Exam
+                </h2>
+                <p className="text-xs text-slate-400">
+                  You cannot navigate back once the exam has started. To leave
+                  the workspace, you must submit your exam first.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row justify-end gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="stay-in-exam-btn"
+                onClick={() => setShowBackBlockedModal(false)}
+                className="py-2 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+              >
+                Continue Exam
+              </button>
+              <button
+                type="button"
+                data-testid="submit-and-leave-btn"
+                disabled={isSubmitting}
+                onClick={() => void executeSubmission("MANUAL")}
+                className="py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+              >
+                Submit Exam & Exit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

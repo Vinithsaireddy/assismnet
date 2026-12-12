@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -11,9 +11,17 @@ import {
   Loader2,
   ArrowLeft,
   Info,
+  CheckCircle2,
+  Video,
 } from "lucide-react";
 import { validateEmail } from "@/lib/validation/schemas";
 import { saveSessionCredentials } from "@/lib/telemetry/storage";
+import {
+  getActiveCameraStream,
+  getActiveScreenStream,
+  requestCameraStream,
+  requestScreenShareStream,
+} from "@/lib/proctoring/mediaStreamStore";
 import type { StartSessionResponse } from "@/types/assessment";
 
 export default function CandidateOnboardingPage() {
@@ -23,14 +31,100 @@ export default function CandidateOnboardingPage() {
   const [webcamConsent, setWebcamConsent] = useState(false);
   const [screenConsent, setScreenConsent] = useState(false);
 
+  // Compulsory hardware permissions state
+  const [cameraGranted, setCameraGranted] = useState(false);
+  const [screenGranted, setScreenGranted] = useState(false);
+  const [isRequestingCamera, setIsRequestingCamera] = useState(false);
+  const [isRequestingScreen, setIsRequestingScreen] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  const cameraPreviewRef = useRef<HTMLVideoElement | null>(null);
+
   const [fieldErrors, setFieldErrors] = useState<{
     name?: string;
     email?: string;
     webcamConsent?: string;
     screenConsent?: string;
+    cameraPermission?: string;
+    screenPermission?: string;
   }>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Attach live camera stream to preview video element and monitor unexpected track ending
+  useEffect(() => {
+    const existingCam = getActiveCameraStream();
+    if (existingCam) {
+      setCameraGranted(true);
+      if (cameraPreviewRef.current) {
+        cameraPreviewRef.current.srcObject = existingCam;
+      }
+      const track = existingCam.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setCameraGranted(false);
+      }
+    }
+
+    const existingScreen = getActiveScreenStream();
+    if (existingScreen) {
+      setScreenGranted(true);
+      const track = existingScreen.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setScreenGranted(false);
+      }
+    }
+  }, [cameraGranted, screenGranted]);
+
+  async function handleGrantCamera() {
+    setMediaError(null);
+    setFieldErrors((prev) => ({ ...prev, cameraPermission: undefined }));
+    setIsRequestingCamera(true);
+    try {
+      const stream = await requestCameraStream();
+      setCameraGranted(true);
+      setWebcamConsent(true);
+      if (cameraPreviewRef.current) {
+        cameraPreviewRef.current.srcObject = stream;
+      }
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setCameraGranted(false);
+      }
+    } catch (err) {
+      setCameraGranted(false);
+      setMediaError(
+        err instanceof Error
+          ? `Camera permission denied or unavailable: ${err.message}. Camera access is compulsory to start the exam.`
+          : "Camera permission was denied. Please allow camera access in your browser settings."
+      );
+    } finally {
+      setIsRequestingCamera(false);
+    }
+  }
+
+  async function handleGrantScreenShare() {
+    setMediaError(null);
+    setFieldErrors((prev) => ({ ...prev, screenPermission: undefined }));
+    setIsRequestingScreen(true);
+    try {
+      const stream = await requestScreenShareStream();
+      setScreenGranted(true);
+      setScreenConsent(true);
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => setScreenGranted(false);
+      }
+    } catch (err) {
+      setScreenGranted(false);
+      setMediaError(
+        err instanceof Error
+          ? `Screen share permission denied or cancelled: ${err.message}. Screen sharing is compulsory to start the exam.`
+          : "Screen share permission was denied. Please share your screen to proceed."
+      );
+    } finally {
+      setIsRequestingScreen(false);
+    }
+  }
 
   function validateClientSide(): boolean {
     const errors: typeof fieldErrors = {};
@@ -41,15 +135,31 @@ export default function CandidateOnboardingPage() {
       errors.name = "Please enter your full name (at least 2 characters).";
     }
     if (!validateEmail(trimmedEmail)) {
-      errors.email = "Please enter a valid email address (e.g. alex@company.com).";
+      errors.email =
+        "Please enter a valid email address (e.g. alex@company.com).";
+    }
+
+    // Re-verify live tracks right before session creation
+    const liveCam = Boolean(getActiveCameraStream());
+    const liveScreen = Boolean(getActiveScreenStream());
+    setCameraGranted(liveCam);
+    setScreenGranted(liveScreen);
+
+    if (!liveCam) {
+      errors.cameraPermission =
+        "Compulsory: You must grant live camera permission before starting the exam.";
+    }
+    if (!liveScreen) {
+      errors.screenPermission =
+        "Compulsory: You must grant active screen-share permission before starting the exam.";
     }
     if (!webcamConsent) {
       errors.webcamConsent =
-        "You must acknowledge visual heartbeat monitoring consent to proceed.";
+        "You must check the webcam monitoring consent acknowledgement.";
     }
     if (!screenConsent) {
       errors.screenConsent =
-        "You must acknowledge tab focus and clipboard metadata monitoring consent.";
+        "You must check the screen monitoring, copy-paste, and tab-limit rules consent.";
     }
 
     setFieldErrors(errors);
@@ -58,7 +168,7 @@ export default function CandidateOnboardingPage() {
 
   async function handleStartAssessment(e: React.FormEvent) {
     e.preventDefault();
-    if (isSubmitting) return; // Prevent accidental duplicate session creation
+    if (isSubmitting) return;
 
     setFormError(null);
     if (!validateClientSide()) {
@@ -96,7 +206,7 @@ export default function CandidateOnboardingPage() {
         expiresAt: session.expiresAt,
       });
 
-      router.push(`/candidate/assessment/${session.sessionId}`);
+      router.replace(`/candidate/assessment/${session.sessionId}`);
     } catch {
       setFormError(
         "Network error while creating session. Please verify connectivity and try again."
@@ -119,7 +229,7 @@ export default function CandidateOnboardingPage() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-indigo-400" />
             <span className="font-semibold text-sm text-white">
-              SentinelEval Onboarding
+              SentinelEval Proctored Setup
             </span>
           </div>
         </div>
@@ -128,12 +238,14 @@ export default function CandidateOnboardingPage() {
       <main className="flex-1 max-w-2xl w-full mx-auto px-6 py-10">
         <div className="mb-8">
           <h1 className="text-2xl sm:text-3xl font-bold text-white mb-2">
-            Candidate Registration & Integrity Consent
+            Candidate Registration & Hardware Verification
           </h1>
           <p className="text-sm text-slate-400">
-            Review the assessment rules and monitoring disclosures below. Your{" "}
-            <strong className="text-slate-200">15-minute timer</strong> will
-            only begin after validation succeeds and your session is created.
+            Both <strong className="text-slate-200">Live Camera</strong> and{" "}
+            <strong className="text-slate-200">Screen Share</strong> permissions
+            are compulsory. Your{" "}
+            <strong className="text-slate-200">15-minute timer</strong> starts
+            only after permissions are verified and your session is created.
           </p>
         </div>
 
@@ -142,14 +254,14 @@ export default function CandidateOnboardingPage() {
           noValidate
           className="space-y-6 bg-slate-900/70 border border-slate-800 rounded-xl p-6 sm:p-8 shadow-xl"
         >
-          {formError && (
+          {(formError || mediaError) && (
             <div
               role="alert"
               data-testid="onboarding-error-banner"
               className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm flex items-start gap-3"
             >
               <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-              <span>{formError}</span>
+              <span>{formError || mediaError}</span>
             </div>
           )}
 
@@ -212,14 +324,176 @@ export default function CandidateOnboardingPage() {
 
           <hr className="border-slate-800" />
 
-          {/* Transparency & Consent Checkboxes */}
+          {/* Step 2: Compulsory Browser Media Permissions */}
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
+              <Video className="w-4 h-4" />
+              Compulsory Hardware Permissions (Required to Proceed)
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Camera Permission Card */}
+              <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white flex items-center gap-2">
+                      <Camera className="w-4 h-4 text-indigo-400" />
+                      1. Webcam Access
+                    </span>
+                    {cameraGranted && (
+                      <span
+                        data-testid="camera-granted-badge"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Your camera must remain ON continuously throughout the exam.
+                  </p>
+                </div>
+
+                {/* Live Camera Preview Box */}
+                <div className="relative w-full h-28 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden flex items-center justify-center">
+                  <video
+                    ref={cameraPreviewRef}
+                    data-testid="onboarding-camera-preview"
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`w-full h-full object-cover ${
+                      cameraGranted ? "block" : "hidden"
+                    }`}
+                  />
+                  {!cameraGranted && (
+                    <span className="text-xs text-slate-500">
+                      Camera preview off
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="grant-camera-btn"
+                  disabled={isRequestingCamera || cameraGranted || isSubmitting}
+                  onClick={() => void handleGrantCamera()}
+                  className={`w-full py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                    cameraGranted
+                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default"
+                      : "bg-indigo-600 hover:bg-indigo-500 text-white"
+                  }`}
+                >
+                  {isRequestingCamera ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Requesting Camera...
+                    </>
+                  ) : cameraGranted ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Camera Connected
+                    </>
+                  ) : (
+                    "Grant Camera Permission"
+                  )}
+                </button>
+                {fieldErrors.cameraPermission && (
+                  <p
+                    data-testid="error-camera-permission"
+                    className="text-xs text-rose-400"
+                  >
+                    {fieldErrors.cameraPermission}
+                  </p>
+                )}
+              </div>
+
+              {/* Screen Share Permission Card */}
+              <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white flex items-center gap-2">
+                      <Monitor className="w-4 h-4 text-emerald-400" />
+                      2. Screen Share
+                    </span>
+                    {screenGranted && (
+                      <span
+                        data-testid="screen-granted-badge"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Sharing
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Active screen sharing is required to enter and remain in the
+                    workspace.
+                  </p>
+                </div>
+
+                <div className="w-full h-28 rounded-lg bg-slate-900 border border-slate-800 flex flex-col items-center justify-center px-3 text-center">
+                  {screenGranted ? (
+                    <div className="space-y-1">
+                      <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
+                      <span className="text-xs text-emerald-300 font-medium">
+                        Screen Stream Verified
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-slate-500">
+                      No screen shared yet
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="grant-screen-btn"
+                  disabled={isRequestingScreen || screenGranted || isSubmitting}
+                  onClick={() => void handleGrantScreenShare()}
+                  className={`w-full py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                    screenGranted
+                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default"
+                      : "bg-indigo-600 hover:bg-indigo-500 text-white"
+                  }`}
+                >
+                  {isRequestingScreen ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Requesting Screen...
+                    </>
+                  ) : screenGranted ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Screen Share Active
+                    </>
+                  ) : (
+                    "Grant Screen Share"
+                  )}
+                </button>
+                {fieldErrors.screenPermission && (
+                  <p
+                    data-testid="error-screen-permission"
+                    className="text-xs text-rose-400"
+                  >
+                    {fieldErrors.screenPermission}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <hr className="border-slate-800" />
+
+          {/* Transparency & Strict Proctoring Rules Consent */}
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
               <Info className="w-4 h-4" />
-              Mandatory Proctoring & Privacy Disclosures
+              Proctoring Rules & Consent Acknowledgements
             </div>
 
-            {/* Webcam / Visual Heartbeat Consent */}
             <div className="p-4 rounded-lg bg-slate-950/80 border border-slate-800">
               <label className="flex items-start gap-3.5 cursor-pointer">
                 <input
@@ -232,19 +506,14 @@ export default function CandidateOnboardingPage() {
                   className="mt-1 w-4 h-4 rounded border-slate-600 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
                 />
                 <div className="text-sm">
-                  <div className="font-medium text-white flex items-center gap-2">
-                    <Camera className="w-4 h-4 text-indigo-400" />
-                    Webcam / Periodic Visual Heartbeat Consent{" "}
+                  <div className="font-medium text-white">
+                    Continuous Live Camera Monitoring Consent{" "}
                     <span className="text-rose-400">*</span>
                   </div>
                   <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                    I consent to periodic visual heartbeat monitoring every 30
-                    seconds during the active assessment.{" "}
-                    <span className="text-slate-300">
-                      (Note: In this assessment environment, synthetic
-                      placeholder heartbeat snapshots are generated—your
-                      physical camera is never secretly activated or uploaded.)
-                    </span>
+                    I consent to keeping my webcam continuously ON while the
+                    exam is in progress, with periodic 30-second proctoring
+                    heartbeats.
                   </p>
                 </div>
               </label>
@@ -258,7 +527,6 @@ export default function CandidateOnboardingPage() {
               )}
             </div>
 
-            {/* Screen / Focus / Clipboard Metadata Consent */}
             <div className="p-4 rounded-lg bg-slate-950/80 border border-slate-800">
               <label className="flex items-start gap-3.5 cursor-pointer">
                 <input
@@ -271,19 +539,19 @@ export default function CandidateOnboardingPage() {
                   className="mt-1 w-4 h-4 rounded border-slate-600 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
                 />
                 <div className="text-sm">
-                  <div className="font-medium text-white flex items-center gap-2">
-                    <Monitor className="w-4 h-4 text-emerald-400" />
-                    Screen, Window Focus & Clipboard Metadata Consent{" "}
-                    <span className="text-rose-400">*</span>
+                  <div className="font-medium text-white">
+                    Screen Share, External Paste Block, 3-Tab-Switch Limit &
+                    Navigation Lock <span className="text-rose-400">*</span>
                   </div>
                   <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                    I consent to recording browser tab switches, window
-                    focus/blur timestamps, and editor paste character counts for
-                    assessment integrity review.{" "}
-                    <span className="text-slate-300">
-                      Actual clipboard text contents are never captured or
-                      transmitted.
-                    </span>
+                    I understand and accept that: (1) external copy-paste is{" "}
+                    <strong className="text-slate-300">blocked</strong>{" "}
+                    (copy/paste inside my own code editor is allowed), (2) only{" "}
+                    <strong className="text-slate-300">
+                      3 tab-switch warnings
+                    </strong>{" "}
+                    are permitted before automatic submission, and (3) browser
+                    back navigation is locked until I submit the exam.
                   </p>
                 </div>
               </label>
@@ -303,15 +571,17 @@ export default function CandidateOnboardingPage() {
               type="submit"
               data-testid="start-assessment-submit"
               disabled={isSubmitting}
-              className="w-full py-3 px-5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/50 disabled:cursor-not-allowed text-white font-medium text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-indigo-600/20"
+              className="w-full py-3 px-5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-medium text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-indigo-600/20"
             >
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Initializing Secure Session...
+                  Initializing Proctored Session...
                 </>
+              ) : !cameraGranted || !screenGranted ? (
+                "Grant Camera & Screen Share Above to Proceed"
               ) : (
-                "Accept & Begin 15-Minute Assessment"
+                "Accept & Begin 15-Minute Proctored Exam"
               )}
             </button>
           </div>

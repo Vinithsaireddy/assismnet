@@ -25,6 +25,24 @@ export default function CandidateSubmissionResultClient() {
   const [submittedAt, setSubmittedAt] = useState<string | null>(null);
   const [language, setLanguage] = useState<string | null>(null);
 
+  // Lock browser back button on result page so candidate cannot navigate back into a finished exam
+  useEffect(() => {
+    window.history.pushState(
+      { proctorResultLocked: true },
+      "",
+      window.location.href
+    );
+    const handlePopState = () => {
+      window.history.pushState(
+        { proctorResultLocked: true },
+        "",
+        window.location.href
+      );
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
   useEffect(() => {
     const creds = loadSessionCredentials(sessionId);
     if (!creds?.sessionToken) return;
