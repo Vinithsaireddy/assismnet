@@ -1,0 +1,204 @@
+# SentinelEval — Proctored Technical Assessment Web Application
+
+## 1. Project Overview
+
+**SentinelEval** is a full-stack proctored coding assessment platform built for technical engineering evaluations. Candidates register with mandatory proctoring disclosures, enter a locked 15-minute two-panel coding workspace supporting **Python 3**, **JavaScript (Node.js)**, and **Java 17**, and write code while privacy-first telemetry monitors tab focus transitions, clipboard paste metadata, and 30-second visual heartbeats.
+
+An internal, authentication-protected **Reviewer Audit Console** allows engineering reviewers to search/filter candidate attempts, inspect submitted code safely, audit chronological integrity timelines, and evaluate human-review heuristics.
+
+---
+
+## 2. Key Features
+
+- **Candidate Onboarding & Explicit Consent (`UC-01`)**: Strict client + server Zod validation for name, email, webcam heartbeat consent, and screen/clipboard monitoring consent. Timer never initializes until validation passes and the session is persisted.
+- **Authoritative 15-Minute Server Lifecycle (`UC-04`)**: Backend timestamps (`startedAt`, `expiresAt`, `serverNow`) serve as the single source of truth. Browser refreshes or local system clock tampering cannot reset or extend the countdown. At `00:00`, the editor locks immediately and auto-submits the latest code within a documented 30-second network latency grace policy.
+- **Privacy-Preserving Integrity Telemetry (`UC-02`, `UC-03`)**:
+  - Coalesced `integrity_blur` and `integrity_focus` listeners (`window.blur`, `window.focus`, `document.visibilitychange`) preventing duplicate overlapping state records.
+  - Clipboard paste monitoring (`clipboard_paste`) storing **only** `characterCount` and editor target—never raw clipboard text (enforced at both client and server schema boundaries).
+  - Periodic 30-second synthetic visual heartbeat (`snapshot`) with a live header monitoring badge (`Proctoring Active (HB #N)`)—never covertly activating hardware cameras.
+- **Resilient Offline Telemetry Queue & Auto-Submit Recovery**: Client-side `TelemetryQueueManager` batches events, deduplicates via stable UUIDs, buffers to `localStorage` when offline, and flushes automatically on `window.online`. Failed auto-submissions preserve a local recovery payload with a visible retry banner and never falsely claim submission success before server confirmation.
+- **Atomic Submission Idempotency (`UC-05`)**: Conditional SQL finalization (`WHERE id = ? AND status = 'IN_PROGRESS'`) guarantees concurrent double-clicks or simultaneous manual + auto-submissions finalize at most once (`200 OK` vs `409 Conflict`).
+- **Protected Reviewer Audit Console (`UC-06`)**: Searchable, filterable, sortable candidate roster (`/reviewer/sessions`) and detailed session audit (`/reviewer/sessions/[id]`) featuring chronological event timelines, aggregated review flags (`>3` blurs, `>100`-char paste, missing heartbeats, irregular sequences), and graceful fallback isolation for missing or corrupt telemetry.
+
+---
+
+## 3. Technology Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Frontend** | Next.js 15 (App Router), React 19, TypeScript 5 | Responsive candidate IDE workspace & reviewer dashboard |
+| **Styling & Icons** | Tailwind CSS 3, Lucide React | Dark SaaS aesthetic, status badges, accessible contrast |
+| **Backend API** | Next.js REST Route Handlers (`/api/*`) | Authoritative timing, token auth, telemetry ingestion |
+| **Validation** | Zod | Strict schema & privacy validation on all inputs |
+| **Database** | SQLite (`node:sqlite` + Prisma Schema spec) | Zero-external-daemon transactional relational persistence (`ISessionRepository` ready for PostgreSQL) |
+| **Automated QA** | Vitest + Playwright | Unit tests, API & SQLite integration tests, full browser E2E test |
+
+---
+
+## 4. Architecture Overview
+
+Business logic in `AssessmentService` (`src/services/assessmentService.ts`) depends strictly on the `ISessionRepository` interface (`src/repositories/interfaces.ts`), completely decoupling domain rules from SQLite/PostgreSQL storage details:
+
+- `SqliteSessionRepository`: Production transactional SQLite persistence (`WAL` mode, foreign keys, atomic conditional updates).
+- `InMemorySessionRepository`: Clean interchangeable in-memory repository for deterministic unit/API test isolation.
+
+For sequence diagrams, lifecycle state machines, and PostgreSQL migration steps, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+## 5. Database Design
+
+Defined canonically in [`prisma/schema.prisma`](prisma/schema.prisma) and initialized via `SqliteSessionRepository`:
+
+- **`Candidate`**: `id` (PK), `name`, `email`, `createdAt` (indexed on `email`, `name`).
+- **`AssessmentSession`**: `id` (PK), `candidateId` (FK), `sessionTokenHash` (Unique SHA-256 hash—never plaintext), `status` (`IN_PROGRESS` | `SUBMITTED` | `EXPIRED`), `startedAt`, `expiresAt`, `submittedAt`, `language`, `submittedCode`, `score`, `submissionSource` (`MANUAL` | `AUTO_EXPIRATION` | `SYSTEM_EXPIRATION`), `createdAt`, `updatedAt`.
+- **`ConsentRecord`**: `id` (PK), `sessionId` (Unique FK), `webcamConsent`, `screenConsent`, `consentTimestamp`.
+- **`IntegrityEvent`**: `id` (PK — stable client UUID for idempotent `INSERT OR IGNORE` deduplication), `sessionId` (FK), `eventType`, `clientTimestamp`, `serverTimestamp`, `metadata` (JSON), `createdAt`.
+
+---
+
+## 6. API Endpoint Documentation
+
+### Candidate Endpoints
+
+| Method | Endpoint | Purpose | Auth | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/api/sessions/start` | Validate candidate + consents, create session & 256-bit token, stamp `startedAt` & `expiresAt` (+15m) | Public | `201`, `400`, `413` |
+| `GET` | `/api/sessions/:id` | Fetch authoritative session status, `expiresAt`, `serverNow`, draft code, and problem statement | `x-session-token` header | `200`, `401`, `404` |
+| `PATCH` | `/api/sessions/:id` | Save candidate draft code during active `IN_PROGRESS` window | `x-session-token` header | `200`, `400`, `401`, `409`, `410` |
+| `POST` | `/api/sessions/events` | Ingest batched telemetry (`integrity_blur`, `integrity_focus`, `clipboard_paste`, `snapshot`) with ID deduplication | `sessionToken` in body | `200`, `400`, `401`, `404`, `410` |
+| `POST` | `/api/sessions/submit` | Atomically finalize code submission against authoritative server deadline & 30s grace policy | `sessionToken` in body | `200`, `400`, `401`, `404`, `409`, `410` |
+
+### Reviewer Endpoints (Protected)
+
+| Method | Endpoint | Purpose | Auth | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/api/reviewer/auth` | Verify `REVIEWER_PASSCODE` and issue `HttpOnly` HMAC reviewer session cookie | Passcode body | `200`, `401` |
+| `DELETE`| `/api/reviewer/auth` | Sign out reviewer & clear auth cookie | Cookie | `200` |
+| `GET` | `/api/reviewer/sessions` | List candidate sessions with `search`, `status`, and `sort` (`asc`/`desc`) query params | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401` |
+| `GET` | `/api/reviewer/sessions/:id` | Retrieve full session audit: candidate info, consent, code, chronological events, and flag heuristics | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401`, `404` |
+
+---
+
+## 7. Cross-Platform Prerequisites & Local Installation
+
+Compatible with **Linux**, **macOS**, and **Windows** across Chrome, Edge, Firefox, and Safari.
+
+### Requirements
+- **Node.js**: `v22.5+` (tested on `v26.13.1`, includes native `node:sqlite`)
+- **npm**: `v10+`
+
+### 1. Install Dependencies
+
+```bash
+npm install
+```
+
+### 2. Environment Variable Configuration
+
+Copy `.env.example` to `.env` (works identically on Linux/macOS/Windows):
+
+```bash
+# Linux / macOS
+cp .env.example .env
+
+# Windows (PowerShell)
+Copy-Item .env.example .env
+```
+
+Environment variables in `.env`:
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | `"file:./dev.db"` | Relative SQLite database file path (resolved portably inside `prisma/`) |
+| `REVIEWER_PASSCODE` | `"proctor-admin-2026"` | Demo reviewer passcode protecting `/reviewer/*` and `/api/reviewer/*` |
+| `ASSESSMENT_DURATION_SECONDS` | `"900"` | Authoritative assessment duration (900s = 15 minutes) |
+| `SUBMISSION_GRACE_SECONDS` | `"30"` | Grace window for in-flight network latency on `00:00` auto-submit |
+| `HEARTBEAT_INTERVAL_MS` | `"30000"` | Periodic synthetic visual snapshot interval (30 seconds) |
+| `NEXT_PUBLIC_APP_URL` | `"http://localhost:3000"` | Local application base URL |
+
+### 3. Database Initialization & Optional Demo Seed
+
+```bash
+# Initialize SQLite tables and indexes
+npm run db:push
+
+# (Optional) Seed 2 clearly labeled [DEMO] sessions for immediate Reviewer Dashboard inspection
+npm run db:seed
+```
+
+---
+
+## 8. Running, Building, and Testing Commands
+
+### Development Server
+```bash
+npm run dev
+```
+- **Candidate Application**: `http://localhost:3000`
+- **Candidate Onboarding**: `http://localhost:3000/candidate/start`
+- **Reviewer Audit Dashboard**: `http://localhost:3000/reviewer/sessions` (Passcode: `proctor-admin-2026`)
+
+### Production Build & Start
+```bash
+npm run build
+npm run start
+```
+
+### Unit Tests (Vitest)
+```bash
+npm run test:unit
+```
+
+### Integration Tests (REST API + SQLite Persistence)
+```bash
+npm run test:integration
+```
+
+### Run All Unit & Integration Suites Together
+```bash
+npm test
+```
+
+### End-to-End Browser Tests (Playwright)
+*(Note: Ensure `npm run build` has been run at least once before `npm run test:e2e`, as Playwright launches the production server on port `3100`. If Chrome/Chromium is not installed locally, run `npx playwright install chromium`.)*
+```bash
+npm run test:e2e
+```
+
+---
+
+## 9. QA Documentation References
+
+- **Manual & Exploratory Test Matrix (21 Scenarios)**: [`docs/TEST_MATRIX.md`](docs/TEST_MATRIX.md)
+- **Actual Bug & Edge-Case Engineering Log**: [`docs/BUG_LOG.md`](docs/BUG_LOG.md)
+- **System Architecture & Lifecycle Design**: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **Two-Minute Live Demo Walkthrough**: [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md)
+
+---
+
+## 10. Security Considerations
+
+- **Hashed Session Tokens**: Candidate session tokens are 256-bit cryptographically random hex values (`crypto.randomBytes(32)`). Only their SHA-256 digest (`sessionTokenHash`) is stored in SQLite, verified via `crypto.timingSafeEqual`.
+- **Zero Token Leakage & IDOR Protection**: Candidate endpoints verify ownership via `x-session-token` / `sessionToken` (`401 Unauthorized` on mismatch). Reviewer endpoints never return `sessionToken` or `sessionTokenHash`.
+- **Reviewer Route Protection**: Protected by constant-time passcode verification issuing an `HttpOnly`, `SameSite=Lax` HMAC session cookie (plus `Bearer` header support for API clients).
+- **Bounded Payloads & Safe Rendering**: Request bodies are capped at `250 KB` (`413 Payload Too Large`) and code submissions at `100 KB`. Submitted code is rendered exclusively as React text nodes inside `<code>` elements—never via `dangerouslySetInnerHTML`, neutralizing XSS payloads.
+- **Privacy Enforcement**: Clipboard telemetry drops raw text in the browser and rejects forbidden raw-text keys at the backend Zod schema boundary.
+
+---
+
+## 11. Known Limitations
+
+1. **Simplified Demo Reviewer Auth**: Reviewer access uses a shared environment-configured passcode (`REVIEWER_PASSCODE`) exchanging for an `HttpOnly` HMAC cookie. Production deployments should replace this with enterprise SSO (OIDC / OAuth 2.0) and per-reviewer RBAC audit logs.
+2. **Code Recorded Without Sandboxed Execution**: Per specification, submitted Python/JavaScript/Java solutions are saved for human engineering review and are **not** compiled or executed on the server (avoiding untrusted RCE risks within a 5-hour scope).
+3. **Synthetic Visual Heartbeats**: Periodic 30-second `snapshot` events emit disclosed synthetic heartbeat metadata rather than streaming real webcam JPEG frames to object storage.
+4. **Passive Expiration Sweep**: Overdue abandoned sessions are swept lazily whenever candidate or reviewer endpoints are queried; high-scale production systems would pair this with an external cron worker.
+
+---
+
+## 12. AI Tooling Disclosure
+
+Generative AI (Google Antigravity / Gemini) was used during the development of this project in compliance with the assignment guidelines:
+
+- **How AI Assisted**: Assisted with initial Next.js + TypeScript + SQLite repository scaffolding, drafting clean separation between `ISessionRepository` and `AssessmentService`, generating boilerplate Tailwind UI layouts for the two-panel workspace and reviewer audit timeline, authoring Vitest unit/integration test cases and Playwright E2E test assertions, debugging the `node:sqlite` Vite ESM resolution issue (`BUG-02`), and structuring Markdown documentation.
+- **Engineering Verification & Ownership**: Every architectural decision, security control (SHA-256 token hashing, constant-time comparisons, atomic SQL conditional updates, strict clipboard redaction), test assertion, and build artifact was executed and verified directly against the running application. No unverified features or fabricated test outputs are claimed.
