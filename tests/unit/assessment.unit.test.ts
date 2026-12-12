@@ -1,0 +1,391 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  validateCandidateInput,
+  validateEmail,
+  validateTelemetryBatch,
+  validateSubmissionInput,
+} from "@/lib/validation/schemas";
+import {
+  calculateExpirationTime,
+  calculateRemainingSeconds,
+  evaluateSubmissionDeadline,
+  formatCountdown,
+} from "@/lib/timer/deadline";
+import {
+  TelemetryQueueManager,
+  buildClipboardPastePayload,
+  buildSyntheticSnapshotPayload,
+} from "@/lib/telemetry/queue";
+import { analyzeIntegrityEvents } from "@/lib/flags/analyzer";
+import { InMemorySessionRepository } from "@/repositories/inMemorySessionRepository";
+import { AssessmentService, ServiceError } from "@/services/assessmentService";
+import { hashSessionToken, verifySessionToken, generateSessionToken } from "@/lib/auth/token";
+import type { IntegrityEventEntity } from "@/types/assessment";
+
+describe("1-3. Candidate Input, Email, and Consent Validation", () => {
+  it("accepts valid candidate name, email, and explicit dual consent", () => {
+    const res = validateCandidateInput({
+      name: "  Priya Sharma  ",
+      email: "  Priya.Sharma@Example.com ",
+      webcamConsent: true,
+      screenConsent: true,
+    });
+    expect(res.success).toBe(true);
+    if (res.success) {
+      expect(res.data.name).toBe("Priya Sharma");
+      expect(res.data.email).toBe("priya.sharma@example.com");
+    }
+  });
+
+  it("rejects empty or 1-character candidate names", () => {
+    expect(
+      validateCandidateInput({
+        name: " ",
+        email: "valid@example.com",
+        webcamConsent: true,
+        screenConsent: true,
+      }).success
+    ).toBe(false);
+
+    expect(
+      validateCandidateInput({
+        name: "A",
+        email: "valid@example.com",
+        webcamConsent: true,
+        screenConsent: true,
+      }).success
+    ).toBe(false);
+  });
+
+  it("validates email formatting across normal and edge cases", () => {
+    expect(validateEmail("engineer@company.io")).toBe(true);
+    expect(validateEmail("user.name+tag@sub.domain.org")).toBe(true);
+    expect(validateEmail("")).toBe(false);
+    expect(validateEmail("plainaddress")).toBe(false);
+    expect(validateEmail("@missinguser.com")).toBe(false);
+    expect(validateEmail("user@missingtld")).toBe(false);
+    expect(validateEmail("user@domain.c")).toBe(false);
+  });
+
+  it("rejects session creation when either webcam or screen consent is false", () => {
+    const missingWebcam = validateCandidateInput({
+      name: "Valid Name",
+      email: "valid@example.com",
+      webcamConsent: false,
+      screenConsent: true,
+    });
+    expect(missingWebcam.success).toBe(false);
+
+    const missingScreen = validateCandidateInput({
+      name: "Valid Name",
+      email: "valid@example.com",
+      webcamConsent: true,
+      screenConsent: false,
+    });
+    expect(missingScreen.success).toBe(false);
+  });
+});
+
+describe("4-7. Authoritative Timing, Expiration, Remaining Time, and Deadlines", () => {
+  it("calculates exact 15-minute (900s) expiration timestamp from start time", () => {
+    const start = new Date("2026-12-12T10:00:00.000Z");
+    const expires = calculateExpirationTime(start, 900);
+    expect(expires.toISOString()).toBe("2026-12-12T10:15:00.000Z");
+  });
+
+  it("calculates remaining seconds accurately and clamps expired timestamps to 0", () => {
+    const expires = new Date("2026-12-12T10:15:00.000Z");
+    expect(
+      calculateRemainingSeconds(expires, new Date("2026-12-12T10:00:00.000Z"))
+    ).toBe(900);
+    expect(
+      calculateRemainingSeconds(expires, new Date("2026-12-12T10:14:30.200Z"))
+    ).toBe(30);
+    expect(
+      calculateRemainingSeconds(expires, new Date("2026-12-12T10:16:00.000Z"))
+    ).toBe(0);
+    expect(formatCountdown(900)).toBe("15:00");
+    expect(formatCountdown(65)).toBe("01:05");
+    expect(formatCountdown(0)).toBe("00:00");
+    expect(formatCountdown(-15)).toBe("00:00");
+  });
+
+  it("evaluates server-side deadline windows including network grace period", () => {
+    const expires = new Date("2026-12-12T10:15:00.000Z");
+
+    // 5 minutes before deadline
+    const activeEval = evaluateSubmissionDeadline(
+      expires,
+      new Date("2026-12-12T10:10:00.000Z"),
+      30
+    );
+    expect(activeEval.isWithinStandardWindow).toBe(true);
+    expect(activeEval.isHardExpired).toBe(false);
+
+    // 10 seconds after deadline (within 30s grace window for auto-submit latency)
+    const graceEval = evaluateSubmissionDeadline(
+      expires,
+      new Date("2026-12-12T10:15:10.000Z"),
+      30
+    );
+    expect(graceEval.isWithinStandardWindow).toBe(false);
+    expect(graceEval.isWithinGraceWindow).toBe(true);
+    expect(graceEval.isHardExpired).toBe(false);
+
+    // 45 seconds after deadline (hard expired)
+    const expiredEval = evaluateSubmissionDeadline(
+      expires,
+      new Date("2026-12-12T10:15:45.000Z"),
+      30
+    );
+    expect(expiredEval.isWithinGraceWindow).toBe(false);
+    expect(expiredEval.isHardExpired).toBe(true);
+  });
+});
+
+describe("8-10. Telemetry Validation, Privacy Formatting, and Queue Deduplication", () => {
+  it("formats clipboard paste payload with character count only and blocks raw text fields", () => {
+    const payload = buildClipboardPastePayload(145, "code_editor");
+    expect(payload.eventType).toBe("clipboard_paste");
+    expect(payload.metadata).toEqual({
+      characterCount: 145,
+      target: "code_editor",
+      privacyRedacted: true,
+    });
+    expect(payload.metadata).not.toHaveProperty("clipboardText");
+
+    // Schema must reject payloads attempting to smuggle raw clipboard text
+    const invalidPrivacyBatch = validateTelemetryBatch({
+      sessionId: "sess-1",
+      sessionToken: "a".repeat(64),
+      events: [
+        {
+          id: "evt_privacy_1",
+          eventType: "clipboard_paste",
+          clientTimestamp: new Date().toISOString(),
+          metadata: {
+            characterCount: 25,
+            pastedText: "secret leaked code",
+          },
+        },
+      ],
+    });
+    expect(invalidPrivacyBatch.success).toBe(false);
+  });
+
+  it("handles zero-length or negative paste character counts safely", () => {
+    const emptyPaste = buildClipboardPastePayload(0);
+    expect(emptyPaste.metadata?.characterCount).toBe(0);
+
+    const malformedPaste = buildClipboardPastePayload(Number.NaN);
+    expect(malformedPaste.metadata?.characterCount).toBe(0);
+  });
+
+  it("deduplicates repeated event IDs and coalesces rapid duplicate focus/blur transitions in client queue", async () => {
+    const sentBatches: unknown[] = [];
+    const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      sentBatches.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ acceptedCount: 2 }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const queue = new TelemetryQueueManager({
+      sessionId: "sess-123",
+      sessionToken: "tok-".repeat(16),
+      storage: null,
+      fetchImpl: mockFetch,
+    });
+
+    // Simulate window.blur and document.visibilitychange firing together
+    const firstBlur = queue.recordFocusChange("integrity_blur", "window.blur");
+    const duplicateBlur = queue.recordFocusChange(
+      "integrity_blur",
+      "document.visibilitychange"
+    );
+    expect(firstBlur).not.toBeNull();
+    expect(duplicateBlur).toBeNull();
+
+    const regainFocus = queue.recordFocusChange("integrity_focus", "window.focus");
+    expect(regainFocus).not.toBeNull();
+
+    // Re-enqueuing same stable event ID must be rejected
+    const snap = buildSyntheticSnapshotPayload(1, "python");
+    expect(queue.enqueue(snap)).toBe(true);
+    expect(queue.enqueue(snap)).toBe(false);
+
+    expect(queue.getPendingCount()).toBe(3);
+    await queue.flush();
+    expect(queue.getPendingCount()).toBe(0);
+    expect(sentBatches).toHaveLength(1);
+  });
+});
+
+describe("11. Integrity Flag Aggregation & Corrupt Telemetry Fallbacks", () => {
+  it("flags >3 tab switches, >100 char pastes, missing heartbeats, and isolates corrupt JSON", () => {
+    const start = new Date("2026-12-12T10:00:00.000Z");
+    const end = new Date("2026-12-12T10:10:00.000Z"); // 10 minutes elapsed, 0 snapshots -> missing heartbeats!
+
+    const events: IntegrityEventEntity[] = [];
+    // 4 alternating blur/focus cycles (>3 blurs)
+    for (let i = 1; i <= 4; i++) {
+      events.push({
+        id: `blur_${i}`,
+        sessionId: "s1",
+        eventType: "integrity_blur",
+        clientTimestamp: new Date(start.getTime() + i * 20_000),
+        serverTimestamp: new Date(start.getTime() + i * 20_000),
+        metadata: JSON.stringify({ triggerSource: "window.blur" }),
+        createdAt: start,
+      });
+      events.push({
+        id: `focus_${i}`,
+        sessionId: "s1",
+        eventType: "integrity_focus",
+        clientTimestamp: new Date(start.getTime() + i * 20_000 + 5_000),
+        serverTimestamp: new Date(start.getTime() + i * 20_000 + 5_000),
+        metadata: JSON.stringify({ triggerSource: "window.focus" }),
+        createdAt: start,
+      });
+    }
+
+    // Large paste > 100 chars
+    events.push({
+      id: "paste_large",
+      sessionId: "s1",
+      eventType: "clipboard_paste",
+      clientTimestamp: new Date(start.getTime() + 200_000),
+      serverTimestamp: new Date(start.getTime() + 200_000),
+      metadata: JSON.stringify({ characterCount: 250, target: "code_editor" }),
+      createdAt: start,
+    });
+
+    // Corrupt JSON telemetry event
+    events.push({
+      id: "corrupt_evt_1",
+      sessionId: "s1",
+      eventType: "snapshot",
+      clientTimestamp: new Date(start.getTime() + 250_000),
+      serverTimestamp: new Date(start.getTime() + 250_000),
+      metadata: "{not-valid-json",
+      createdAt: start,
+    });
+
+    const result = analyzeIntegrityEvents(events, {
+      startedAt: start,
+      endedAt: end,
+    });
+
+    expect(result.summary.totalBlurEvents).toBe(4);
+    expect(result.summary.totalFocusEvents).toBe(4);
+    expect(result.summary.totalPasteEvents).toBe(1);
+    expect(result.summary.hasCorruptTelemetry).toBe(true);
+    expect(result.summary.hasMissingTelemetryWarning).toBe(true);
+
+    const codes = result.summary.flags.map((f) => f.code);
+    expect(codes).toContain("EXCESSIVE_TAB_SWITCHES");
+    expect(codes).toContain("LARGE_CLIPBOARD_PASTE");
+    expect(codes).toContain("MISSING_HEARTBEATS");
+    expect(codes).toContain("CORRUPT_METADATA");
+  });
+});
+
+describe("12-13. Session Lifecycle, Token Hashing, and Submission Idempotency", () => {
+  it("hashes session tokens securely and verifies in constant time", () => {
+    const raw = generateSessionToken();
+    const hashed = hashSessionToken(raw);
+    expect(hashed).not.toBe(raw);
+    expect(verifySessionToken(raw, hashed)).toBe(true);
+    expect(verifySessionToken("wrong-token", hashed)).toBe(false);
+  });
+
+  it("enforces single atomic submission, rejects duplicates with 409, and transitions statuses properly", async () => {
+    let currentNow = new Date("2026-12-12T12:00:00.000Z");
+    const repo = new InMemorySessionRepository();
+    const service = new AssessmentService(repo, () => currentNow);
+
+    const started = await service.startSession({
+      name: "Test Candidate",
+      email: "candidate@example.com",
+      webcamConsent: true,
+      screenConsent: true,
+    });
+    expect(started.status).toBe("IN_PROGRESS");
+
+    // Advance 5 minutes and submit manually
+    currentNow = new Date("2026-12-12T12:05:00.000Z");
+    const firstSubmit = await service.submitSession({
+      sessionId: started.sessionId,
+      sessionToken: started.sessionToken,
+      submittedCode: "def evaluate_requests(): return [True]",
+      language: "python",
+      submissionSource: "MANUAL",
+    });
+    expect(firstSubmit.status).toBe("SUBMITTED");
+
+    // Second submission attempt must throw 409 Conflict
+    await expect(
+      service.submitSession({
+        sessionId: started.sessionId,
+        sessionToken: started.sessionToken,
+        submittedCode: "overwritten code",
+        language: "python",
+      })
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ALREADY_FINALIZED",
+    } satisfies Partial<ServiceError>);
+
+    // Verify original submitted code was preserved
+    const detail = await service.getReviewerSessionDetail(started.sessionId);
+    expect(detail.submittedCode).toBe("def evaluate_requests(): return [True]");
+    expect(detail.status).toBe("SUBMITTED");
+  });
+
+  it("rejects submissions past deadline + grace window with 410 Gone and marks session EXPIRED", async () => {
+    let currentNow = new Date("2026-12-12T12:00:00.000Z");
+    const repo = new InMemorySessionRepository();
+    const service = new AssessmentService(repo, () => currentNow);
+
+    const started = await service.startSession({
+      name: "Late Candidate",
+      email: "late@example.com",
+      webcamConsent: true,
+      screenConsent: true,
+    });
+
+    // Advance 16 minutes (past 15m + 30s grace)
+    currentNow = new Date("2026-12-12T12:16:00.000Z");
+
+    await expect(
+      service.submitSession({
+        sessionId: started.sessionId,
+        sessionToken: started.sessionToken,
+        submittedCode: "too late",
+        language: "python",
+      })
+    ).rejects.toMatchObject({
+      statusCode: 410,
+      code: "SUBMISSION_DEADLINE_EXCEEDED",
+    });
+
+    const detail = await service.getReviewerSessionDetail(started.sessionId);
+    expect(detail.status).toBe("EXPIRED");
+  });
+
+  it("validates submission payload schema limits", () => {
+    const valid = validateSubmissionInput({
+      sessionId: "s1",
+      sessionToken: "t".repeat(32),
+      submittedCode: "print(1)",
+      language: "python",
+    });
+    expect(valid.success).toBe(true);
+
+    const unsupportedLang = validateSubmissionInput({
+      sessionId: "s1",
+      sessionToken: "t".repeat(32),
+      submittedCode: "fn main() {}",
+      language: "rust",
+    });
+    expect(unsupportedLang.success).toBe(false);
+  });
+});
