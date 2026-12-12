@@ -9,7 +9,7 @@ export const proctoringConfigSchema = z
   .object({
     cameraRequired: z.boolean().default(true),
     micRequired: z.boolean().default(false), // permission check only; audio is never recorded
-    screenShareRequired: z.boolean().default(false),
+    screenShareRequired: z.boolean().default(true),
     fullscreenRequired: z.boolean().default(true),
     tabSwitch: z
       .object({

@@ -57,7 +57,7 @@ async function main() {
   const baseProctoring = {
     cameraRequired: true,
     micRequired: false,
-    screenShareRequired: false,
+    screenShareRequired: true,
     fullscreenRequired: true,
     tabSwitch: { enabled: true, maxViolations: 3, autoSubmit: false },
     clipboard: { blockExternalPaste: true, blockRightClick: false },

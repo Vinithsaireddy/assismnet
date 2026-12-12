@@ -55,6 +55,7 @@ const candidate = (email = "cand@example.com") => ({
   email,
   consent: true,
   cameraCheck: cameraOk,
+  screenGranted: true,
 });
 
 /** Builds a published exam: Q1 single MCQ (4 marks), Q2 descriptive (6 marks). */
@@ -339,7 +340,7 @@ describe("exam lifecycle (service + real SQLite)", () => {
       },
     });
     env.exams.publishExam(env.alice, exam.id);
-    const att = await env.exams.startAttempt(exam.id, { name: "Dev", email: "d@example.com", consent: true });
+    const att = await env.exams.startAttempt(exam.id, { name: "Dev", email: "d@example.com", consent: true, screenGranted: true });
     const view = JSON.stringify(await env.exams.getAttemptView(att.sessionId, att.sessionToken));
     expect(view).toContain("1 2");
     expect(view).not.toContain("SECRET");
@@ -504,7 +505,7 @@ it("keeps standard and invited attempts in one scoped evidence index",async()=>{
   const id=env.exams.ensureStandardExam();
   expect(env.exams.ensureStandardExam()).toBe(id);
   expect(env.exams.publicExamInfo(id)).toMatchObject({questionCount:1,durationMinutes:15,proctoring:{fullscreenRequired:true}});
-  await expect(env.exams.startAttempt(id,candidate())).rejects.toMatchObject({code:"SCREEN_REQUIRED"});
+  await expect(env.exams.startAttempt(id,{...candidate(),screenGranted:false})).rejects.toMatchObject({code:"SCREEN_REQUIRED"});
   const normal=await env.exams.startAttempt(id,{...candidate(),screenGranted:true});
   const {exam}=publishedExam(env);
   const shared=await env.exams.startAttempt(exam.id,candidate());
