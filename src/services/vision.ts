@@ -22,6 +22,16 @@ const schema = z
         iris: coordinate.nullable(),
       })
       .nullable(),
+    phone: z
+      .object({
+        x: coordinate,
+        y: coordinate,
+        w: z.number().positive().max(2),
+        h: z.number().positive().max(2),
+        score: z.number().min(0).max(1),
+      })
+      .nullable()
+      .optional(),
     snapshot: z
       .string()
       .max(120000)
@@ -62,10 +72,18 @@ export async function analyze(
     let phone: Detection | null = null;
     let unavailable = false;
     if (config.phone.enabled) {
-      try {
-        phone = await detect(image, parsed.data);
-      } catch {
-        unavailable = true;
+      if (parsed.data.phone !== undefined) {
+        // Browser MediaPipe ObjectDetector already ran on this frame
+        phone = parsed.data.phone
+          ? { ...parsed.data.phone, context: "mediapipe" }
+          : null;
+      } else {
+        // Fallback to server-side ONNX YOLO when browser MediaPipe ObjectDetector did not run
+        try {
+          phone = await detect(image, parsed.data);
+        } catch {
+          unavailable = true;
+        }
       }
     }
     const alerts = track.update(now, parsed.data, config, phone);

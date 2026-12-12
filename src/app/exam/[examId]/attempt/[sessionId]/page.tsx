@@ -13,6 +13,8 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Play,
+  XCircle,
 } from "lucide-react";
 import { CountdownTimer } from "@/components/timer/CountdownTimer";
 import { CodeEditor } from "@/components/editor/CodeEditor";
@@ -86,6 +88,27 @@ export default function CandidateExamWorkspacePage() {
   const [ready,setReady]=useState(false);
   const [cameraError,setCameraError]=useState("");
   const [cameraActive, setCameraActive] = useState(false);
+  const [runningCode, setRunningCode] = useState(false);
+  const [runResultByQ, setRunResultByQ] = useState<
+    Record<
+      string,
+      {
+        supported: boolean;
+        reason?: string;
+        passedCount: number;
+        totalCount: number;
+        results: Array<{
+          testCaseId: string;
+          passed: boolean;
+          expectedOutput?: string;
+          actualOutput: string;
+          stderr: string;
+          timedOut: boolean;
+          runtimeMs: number;
+        }>;
+      }
+    >
+  >({});
 
   const tokenRef = useRef("");
   const dirtySetRef = useRef<Set<string>>(new Set());
@@ -284,6 +307,52 @@ export default function CandidateExamWorkspacePage() {
       persistLocalCache(next);
       return next;
     });
+  }
+
+  async function handleRunCode(q: CandidateQuestion) {
+    if (runningCode || locked) return;
+    const resp = (responses[q.id] as { language?: CodingLanguage; code?: string } | undefined) ?? {};
+    const language = resp.language ?? q.languages?.[0] ?? "python";
+    const code = resp.code ?? "";
+    setRunningCode(true);
+    try {
+      const res = await fetch(`/api/exam-attempts/${sessionId}/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-session-token": tokenRef.current,
+        },
+        body: JSON.stringify({ questionId: q.id, language, code }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setRunResultByQ((prev) => ({ ...prev, [q.id]: data }));
+      } else {
+        setRunResultByQ((prev) => ({
+          ...prev,
+          [q.id]: {
+            supported: false,
+            reason: data?.error?.message || "Failed to execute code",
+            passedCount: 0,
+            totalCount: 0,
+            results: [],
+          },
+        }));
+      }
+    } catch {
+      setRunResultByQ((prev) => ({
+        ...prev,
+        [q.id]: {
+          supported: false,
+          reason: "Network error contacting code runner",
+          passedCount: 0,
+          totalCount: 0,
+          results: [],
+        },
+      }));
+    } finally {
+      setRunningCode(false);
+    }
   }
 
   const handleSubmitExam = useCallback(
@@ -703,9 +772,20 @@ export default function CandidateExamWorkspacePage() {
                           </option>
                         ))}
                       </select>
-                      <span className="text-[11px] text-slate-400">
-                        Code execution sandbox arrives in Phase 5
-                      </span>
+                      <button
+                        type="button"
+                        data-testid="run-code-btn"
+                        disabled={locked || runningCode}
+                        onClick={() => void handleRunCode(activeQ)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold"
+                      >
+                        {runningCode ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        {runningCode ? "Running..." : "Run Sample Tests"}
+                      </button>
                     </div>
 
                     <CodeEditor
@@ -743,6 +823,94 @@ export default function CandidateExamWorkspacePage() {
                       onPasteEvaluated={() => undefined}
                     />
                   </div>
+
+                  {/* Sandbox Execution Output */}
+                  {runResultByQ[activeQ.id] && (
+                    <div
+                      data-testid="sandbox-results-panel"
+                      className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 text-xs"
+                    >
+                      {!runResultByQ[activeQ.id].supported ? (
+                        <div className="text-amber-300">
+                          {runResultByQ[activeQ.id].reason}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-white">
+                              Sample Test Results:{" "}
+                              <span
+                                className={
+                                  runResultByQ[activeQ.id].passedCount ===
+                                  runResultByQ[activeQ.id].totalCount
+                                    ? "text-emerald-400"
+                                    : "text-amber-300"
+                                }
+                              >
+                                {runResultByQ[activeQ.id].passedCount} /{" "}
+                                {runResultByQ[activeQ.id].totalCount} passed
+                              </span>
+                            </span>
+                            <span className="text-slate-400">
+                              Hidden tests run automatically on submit
+                            </span>
+                          </div>
+                          <div className="space-y-2 font-mono">
+                            {runResultByQ[activeQ.id].results.map((r) => (
+                              <div
+                                key={r.testCaseId}
+                                className={`p-2.5 rounded-lg border ${
+                                  r.passed
+                                    ? "bg-emerald-500/10 border-emerald-500/30"
+                                    : "bg-rose-500/10 border-rose-500/30"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between mb-1">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                                    {r.passed ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                    ) : (
+                                      <XCircle className="w-3.5 h-3.5 text-rose-400" />
+                                    )}
+                                    {r.testCaseId} —{" "}
+                                    {r.passed
+                                      ? "PASSED"
+                                      : r.timedOut
+                                      ? "TIMEOUT"
+                                      : "FAILED"}
+                                  </span>
+                                  <span className="text-slate-400">
+                                    {r.runtimeMs}ms
+                                  </span>
+                                </div>
+                                {!r.passed && (
+                                  <div className="space-y-0.5 text-[11px] text-slate-300">
+                                    <div>
+                                      Expected:{" "}
+                                      <span className="text-emerald-300">
+                                        {r.expectedOutput ?? ""}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      Actual:{" "}
+                                      <span className="text-rose-300">
+                                        {r.actualOutput || "(empty)"}
+                                      </span>
+                                    </div>
+                                    {r.stderr && (
+                                      <div className="text-rose-400 whitespace-pre-wrap">
+                                        Stderr: {r.stderr}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

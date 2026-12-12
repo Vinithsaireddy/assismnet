@@ -110,8 +110,10 @@ export class Track {
         "% of eye width",
     );
     if (!p.phone.enabled) return alerts;
+    const isMediaPipe = d?.context === "mediapipe";
     if (
       d &&
+      !isMediaPipe &&
       this.previous &&
       iou(d, this.previous) < v.overlap &&
       distance(d, this.previous) > v.maxDrift
@@ -130,21 +132,29 @@ export class Track {
       this.first = null;
       this.previous = null;
     }
+    const minHits = isMediaPipe ? 2 : v.hits;
+    const minDurationMs = isMediaPipe
+      ? Math.min(p.phone.sustainedSeconds * 1000, 1300)
+      : p.phone.sustainedSeconds * 1000;
     if (
       !d ||
-      hits.length < v.hits ||
+      hits.length < minHits ||
       this.first === null ||
-      now - this.first < p.phone.sustainedSeconds * 1000
+      now - this.first < minDurationMs
     )
       return alerts;
     const mean = hits.reduce((a, b) => a + b.score, 0) / hits.length;
-    const score = Math.min(
-      1,
-      mean * v.detectorWeight +
-        (hits.length / v.window) * v.timeWeight +
-        (d.context === "desk zone" || d.context === "near keyboard" ? 0.5 : 1) *
-          v.contextWeight,
-    );
+    const score = isMediaPipe
+      ? Math.min(1, mean * 0.8 + (hits.length / this.history.length) * 0.2)
+      : Math.min(
+          1,
+          mean * v.detectorWeight +
+            (hits.length / v.window) * v.timeWeight +
+            (d.context === "desk zone" || d.context === "near keyboard"
+              ? 0.5
+              : 1) *
+              v.contextWeight,
+        );
     if (score >= p.phone.lowThreshold) {
       const high =
         score >= p.phone.highThreshold && d.context !== "near keyboard";
@@ -154,7 +164,9 @@ export class Track {
         (high
           ? "Phone detected, high confidence"
           : "Possible phone, needs review") +
-          `. YOLO mean ${mean.toFixed(2)}, ${hits.length}/${this.history.length} stable frames, ${d.context}, ${((now - this.first) / 1000).toFixed(1)}s. Geometry, brightness and edge checks passed.`,
+          (isMediaPipe
+            ? `. MediaPipe mean ${mean.toFixed(2)}, ${hits.length}/${this.history.length} frames over ${((now - this.first) / 1000).toFixed(1)}s.`
+            : `. YOLO mean ${mean.toFixed(2)}, ${hits.length}/${this.history.length} stable frames, ${d.context}, ${((now - this.first) / 1000).toFixed(1)}s. Geometry, brightness and edge checks passed.`),
       );
     }
     return alerts;

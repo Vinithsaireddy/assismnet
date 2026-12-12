@@ -309,17 +309,18 @@ export class ExamRepository {
     questionId: string,
     awarded: number | null,
     state: GradeState,
-    nowIso: string
+    nowIso: string,
+    note?: string | null
   ): void {
     this.db
       .prepare(
-        `INSERT INTO "Answer" ("id","sessionId","questionId","response","updatedAt","awardedMarks","gradeState","gradedAt")
-         VALUES (?,?,?,'null',?,?,?,?)
+        `INSERT INTO "Answer" ("id","sessionId","questionId","response","updatedAt","awardedMarks","gradeState","gradingNote","gradedAt")
+         VALUES (?,?,?,'null',?,?,?,?,?)
          ON CONFLICT("sessionId","questionId") DO UPDATE SET
-           "awardedMarks"=excluded."awardedMarks","gradeState"=excluded."gradeState","gradedAt"=excluded."gradedAt"
+           "awardedMarks"=excluded."awardedMarks","gradeState"=excluded."gradeState","gradingNote"=COALESCE(excluded."gradingNote","Answer"."gradingNote"),"gradedAt"=excluded."gradedAt"
          WHERE "Answer"."gradedBy" IS NULL`
       )
-      .run(crypto.randomUUID(), sessionId, questionId, nowIso, awarded, state, nowIso);
+      .run(crypto.randomUUID(), sessionId, questionId, nowIso, awarded, state, note ?? null, nowIso);
   }
 
   saveManualGrade(

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Track } from "@/lib/proctoring/tracker";
-import { appearance, context, type Detection } from "@/lib/proctoring/yolo";
+import { appearance, acceptPhone, context, type Detection } from "@/lib/proctoring/yolo";
 import type { Sample } from "@/config/vision";
 import { proctoringConfigSchema } from "@/config/proctoring";
 const p = proctoringConfigSchema.parse({});
@@ -118,4 +118,34 @@ it("only gives a warning for a stable phone supported by keyboard context alone"
   const reason=context(box,unseen,[keyboard]);
   expect(reason).toBe("near keyboard");
   expect(run(Array(9).fill({...box,context:reason}))).toMatchObject([{kind:"PHONE_POSSIBLE"}]);
+});
+it("accepts real phone boxes that are near-square once the hand is included",()=>{
+  // Real YOLO boxes for a phone held in a hand are ~0.95 aspect and were
+  // rejected by the old 0.86 cap before the near-hand check could run.
+  const held = { x: 0.76, y: 0.25, w: 0.18, h: 0.25, score: 0.45, context: "" };
+  const noFace = { ...normal, faces: 0, face: null };
+  expect(context(held, noFace)).toBe("");
+  // Slightly different box (with the hand) has the same near-square geometry.
+  expect(
+    acceptPhone(held, { ...noFace, hands: [{ x: 0.79, y: 0.3 }] }),
+  ).toBe("near hand");
+  expect(acceptPhone({ ...held, score: 0.9 }, noFace)).toBe("high confidence");
+  expect(acceptPhone({ ...held, score: 0.5 }, noFace)).toBe("high confidence");
+  expect(acceptPhone({ ...held, score: 0.4 }, noFace)).toBe("");
+  // Oversized boxes are still rejected and the strong fallback only applies to
+  // confined phone-shaped detections.
+  expect(acceptPhone({ ...held, w: 0.95, h: 0.8, score: 0.9 }, noFace)).toBe("");
+});
+it("triggers snapshot alert reliably for MediaPipe browser phone detections", () => {
+  const mpPhone: Detection = {
+    x: 0.6,
+    y: 0.5,
+    w: 0.16,
+    h: 0.28,
+    score: 0.72,
+    context: "mediapipe",
+  };
+  const alerts = run([mpPhone, mpPhone, mpPhone]);
+  expect(alerts.map((a) => a.kind)).toEqual(["PHONE_HIGH"]);
+  expect(alerts[0].reason).toContain("MediaPipe");
 });

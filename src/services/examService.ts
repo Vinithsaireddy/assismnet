@@ -23,6 +23,7 @@ import {
   seededShuffle,
 } from "@/lib/exams/grading";
 import { evaluateSubmissionDeadline } from "@/lib/timer/deadline";
+import { executeCodingTestCases } from "@/lib/sandbox/runner";
 import type { ISessionRepository } from "@/repositories/interfaces";
 import type { ExamRepository } from "@/repositories/examRepository";
 import type { AccessService } from "@/services/accessService";
@@ -572,8 +573,97 @@ export class ExamService {
       submittedAt: this.clock(),
       submissionSource: source,
     });
-    if (ok) this.gradeAttempt(sessionId);
+    if (ok) {
+      this.gradeAttempt(sessionId);
+      await this.autoGradeCodingAnswers(sessionId);
+    }
     return ok;
+  }
+
+  /** Runs candidate code against visible sample test cases only (never exposes hidden tests). */
+  async runCandidateCode(sessionId: string, token: string, rawBody: unknown) {
+    const { session, exam } = await this.loadAttempt(sessionId, token);
+    if (session.status !== "IN_PROGRESS" || this.clock() >= session.expiresAt) {
+      throw new ServiceError(409, "ATTEMPT_FINALIZED", "This attempt is closed");
+    }
+    if (!rawBody || typeof rawBody !== "object") {
+      throw new ServiceError(400, "VALIDATION_ERROR", "Invalid run payload");
+    }
+    const body = rawBody as { questionId?: unknown; language?: unknown; code?: unknown };
+    const question = this.exams.getQuestion(String(body.questionId ?? ""));
+    if (!question || question.examId !== exam.id || question.type !== "CODING") {
+      throw new ServiceError(404, "QUESTION_NOT_FOUND", "Coding question not found");
+    }
+    const cfg = question.config as CodingConfig;
+    const lang = String(body.language ?? "") as CodingConfig["languages"][number];
+    if (!cfg.languages.includes(lang)) {
+      throw new ServiceError(400, "INVALID_LANGUAGE", `Language ${lang} is not allowed for this question`);
+    }
+    const code = typeof body.code === "string" ? body.code.slice(0, 100_000) : "";
+    const visibleCases = cfg.testCases.filter((tc) => tc.visible);
+    if (visibleCases.length === 0) {
+      return {
+        supported: true,
+        results: [],
+        passedCount: 0,
+        totalCount: 0,
+        awardedMarks: 0,
+        maxMarks: 0,
+      };
+    }
+    return executeCodingTestCases({
+      language: lang,
+      code,
+      testCases: visibleCases,
+      timeLimitMs: cfg.timeLimitMs,
+      includeHiddenOutput: false,
+    });
+  }
+
+  /** Evaluates submitted coding answers against ALL test cases (visible + hidden) in the sandbox. */
+  async autoGradeCodingAnswers(sessionId: string): Promise<void> {
+    const meta = this.exams.getAttemptMeta(sessionId);
+    if (!meta) return;
+    const exam = this.exams.getExam(meta.examId);
+    if (!exam) return;
+    const questions = this.exams.listQuestions(exam.id);
+    const codingQuestions = questions.filter((q) => q.type === "CODING");
+    if (codingQuestions.length === 0) return;
+
+    const existing = new Map(this.exams.getAnswers(sessionId).map((a) => [a.questionId, a]));
+    const now = this.now();
+    let changed = false;
+
+    for (const q of codingQuestions) {
+      const ans = existing.get(q.id);
+      if (!ans || ans.gradedBy) continue;
+      const resp = ans.response as { language?: CodingConfig["languages"][number]; code?: string } | null;
+      const code = typeof resp?.code === "string" ? resp.code : "";
+      const language = resp?.language;
+      if (!code.trim() || !language) continue;
+
+      const cfg = q.config as CodingConfig;
+      const run = await executeCodingTestCases({
+        language,
+        code,
+        testCases: cfg.testCases,
+        timeLimitMs: cfg.timeLimitMs,
+        includeHiddenOutput: true,
+      });
+
+      if (run.supported) {
+        const detailSummary = run.results
+          .map((r) => `${r.testCaseId}(${r.visible ? "vis" : "hid"}):${r.passed ? "PASS" : r.timedOut ? "TLE" : "FAIL"}`)
+          .join(", ");
+        const note = `Sandbox auto-grade: ${run.passedCount}/${run.totalCount} test cases passed (${run.awardedMarks}/${run.maxMarks} marks). [${detailSummary}]`;
+        this.exams.saveAutoGrade(sessionId, q.id, run.awardedMarks, "AUTO_GRADED", now, note);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.recomputeResult(sessionId, exam, questions);
+    }
   }
 
   private gazeDisabled(id:string){

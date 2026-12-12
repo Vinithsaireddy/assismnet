@@ -4,8 +4,8 @@ export const vision = {
   maxGap: 2500,
   cooldown: 30000,
   idle: 90000,
-  faceConfidence: 0.65,
-  minFaceWidth: 0.09,
+  faceConfidence: 0.5,
+  minFaceWidth: 0.06,
   calibrationFrames: 4,
   yaw: 26,
   pitch: 22,
@@ -15,10 +15,15 @@ export const vision = {
   dark: 65,
   bright: 208,
   minObject: 0.28,
-  minAspect: 0.29,
-  maxAspect: 0.86,
-  minArea: 0.003,
-  maxArea: 0.21,
+  // A phone held in a hand is often near-square once the hand is inside the
+  // detected box, so allow both portrait and landscape boxes.
+  minAspect: 0.2,
+  maxAspect: 1.6,
+  minArea: 0.002,
+  maxArea: 0.35,
+  // A very confident phone detection is worth reviewing even when no desk,
+  // hand or face context can be established (e.g. the hand is occluded).
+  strongPhone: 0.45,
   minFaceRatio: 0.24,
   maxFaceRatio: 2.2,
   nearFace: 1.5,
@@ -64,6 +69,7 @@ export const vision = {
 };
 export type VisionKind = keyof typeof vision.weights;
 export type Point = { x: number; y: number };
+export type PhoneBox = Point & { w: number; h: number; score: number };
 export type Pose = {
   yaw: number;
   pitch: number;
@@ -75,4 +81,5 @@ export type Sample = {
   face: (Point & { width: number }) | null;
   hands: Point[];
   delta: Pose | null;
+  phone?: PhoneBox | null;
 };

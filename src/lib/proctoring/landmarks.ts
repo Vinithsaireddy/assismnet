@@ -1,4 +1,7 @@
-import type { FaceLandmarker, HandLandmarker } from "@mediapipe/tasks-vision";
+import type {
+  FaceLandmarker,
+  ObjectDetector,
+} from "@mediapipe/tasks-vision";
 import {
   vision as v,
   type Pose,
@@ -7,7 +10,29 @@ import {
 } from "@/config/vision";
 
 let face: Promise<FaceLandmarker> | undefined;
-let hand: Promise<HandLandmarker> | undefined;
+let objectDetector: Promise<ObjectDetector> | undefined;
+
+/**
+ * Emscripten/TFLite WASM writes benign `INFO: Created TensorFlow Lite XNNPACK delegate for CPU.`
+ * lines to stderr -> console.error, which triggers a false red error overlay in Next.js dev mode.
+ * Filter only those TFLite INFO lines while passing real errors through untouched.
+ */
+function quietTflite<T>(fn: () => T): T {
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    const first = typeof args[0] === "string" ? args[0] : "";
+    if (first.startsWith("INFO:") && first.includes("TensorFlow Lite")) {
+      return;
+    }
+    origError.apply(console, args);
+  };
+  try {
+    return fn();
+  } finally {
+    console.error = origError;
+  }
+}
+
 async function models() {
   const lib = await import("@mediapipe/tasks-vision");
   return {
@@ -15,37 +40,45 @@ async function models() {
     files: await lib.FilesetResolver.forVisionTasks("/vision/wasm"),
   };
 }
+
 function faces() {
   return (face ??= models()
     .then(({ lib, files }) =>
-      lib.FaceLandmarker.createFromOptions(files, {
-        baseOptions: { modelAssetPath: "/vision/face.task" },
-        numFaces: 3,
-        minFaceDetectionConfidence: v.faceConfidence,
-        minFacePresenceConfidence: v.faceConfidence,
-        outputFacialTransformationMatrixes: true,
-      }),
+      quietTflite(() =>
+        lib.FaceLandmarker.createFromOptions(files, {
+          baseOptions: { modelAssetPath: "/vision/face.task" },
+          numFaces: 3,
+          minFaceDetectionConfidence: v.faceConfidence,
+          minFacePresenceConfidence: v.faceConfidence,
+          outputFacialTransformationMatrixes: true,
+        }),
+      ),
     )
     .catch((error) => {
       face = undefined;
       throw error;
     }));
 }
-function hands() {
-  return (hand ??= models()
+
+function phoneDetector() {
+  return (objectDetector ??= models()
     .then(({ lib, files }) =>
-      lib.HandLandmarker.createFromOptions(files, {
-        baseOptions: { modelAssetPath: "/vision/hand.task" },
-        numHands: 2,
-        minHandDetectionConfidence: v.handConfidence,
-        minHandPresenceConfidence: v.handConfidence,
-      }),
+      quietTflite(() =>
+        lib.ObjectDetector.createFromOptions(files, {
+          baseOptions: { modelAssetPath: "/vision/object.tflite" },
+          runningMode: "IMAGE",
+          categoryAllowlist: ["cell phone"],
+          scoreThreshold: v.minObject,
+          maxResults: 3,
+        }),
+      ),
     )
     .catch((error) => {
-      hand = undefined;
+      objectDetector = undefined;
       throw error;
     }));
 }
+
 function eye(
   p: Point[],
   left: number,
@@ -58,8 +91,15 @@ function eye(
   if (w <= 0 || (p[down].y - p[up].y) / w < v.eyeOpen) return null;
   return (p[iris].x - p[left].x) / w;
 }
-export async function landmarks(canvas: HTMLCanvasElement, withHands: boolean) {
-  const sample: Sample = { faces: null, face: null, hands: [], delta: null };
+
+export async function landmarks(canvas: HTMLCanvasElement, withPhone: boolean) {
+  const sample: Sample = {
+    faces: null,
+    face: null,
+    hands: [],
+    delta: null,
+    phone: withPhone ? undefined : null,
+  };
   let pose: Pose | null = null;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -72,7 +112,9 @@ export async function landmarks(canvas: HTMLCanvasElement, withHands: boolean) {
     ctx.drawImage(canvas, 0, 0);
     ctx.filter = "none";
   }
-  const result = (await faces()).detect(canvas);
+
+  const faceModel = await faces();
+  const result = quietTflite(() => faceModel.detect(canvas));
   const visible = result.faceLandmarks
     .map((p, i) => ({ p, i, width: Math.abs(p[454].x - p[234].x) }))
     .filter((x) => x.width >= v.minFaceWidth);
@@ -92,19 +134,36 @@ export async function landmarks(canvas: HTMLCanvasElement, withHands: boolean) {
         iris: a === null || b === null ? null : (a + b) / 2,
       };
   }
-  if (withHands) {
+
+  if (withPhone) {
     try {
-      sample.hands = (await hands())
-        .detect(canvas)
-        .landmarks.flatMap((p) =>
-          [4, 8, 9, 20].map((i) => ({ x: p[i].x, y: p[i].y })),
-        );
+      const detector = await phoneDetector();
+      const detected = quietTflite(() => detector.detect(canvas));
+      const best = detected.detections
+        .map((d) => {
+          const cat = d.categories?.[0];
+          const box = d.boundingBox;
+          if (!cat || !box || box.width <= 0 || box.height <= 0) return null;
+          return {
+            x: (box.originX + box.width / 2) / canvas.width,
+            y: (box.originY + box.height / 2) / canvas.height,
+            w: box.width / canvas.width,
+            h: box.height / canvas.height,
+            score: cat.score,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.score - a.score)[0];
+      sample.phone = best ?? null;
     } catch {
-      /* Face and desk context still available. */
+      // Fall back to server-side YOLO if browser MediaPipe ObjectDetector fails
+      sample.phone = undefined;
     }
   }
+
   return { sample, pose };
 }
+
 export function frame(video: HTMLVideoElement) {
   const c = document.createElement("canvas");
   c.width = 320;
@@ -118,6 +177,7 @@ export function frame(video: HTMLVideoElement) {
   );
   return c;
 }
+
 export function baseline(poses: Pose[]): Pose {
   const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
   const iris = poses.flatMap((p) => (p.iris === null ? [] : [p.iris]));
@@ -128,6 +188,7 @@ export function baseline(poses: Pose[]): Pose {
     iris: iris.length ? mean(iris) : null,
   };
 }
+
 export const calibration = new Map<string, Pose>();
 export async function calibrate(video: HTMLVideoElement, id: string) {
   calibration.delete(id);

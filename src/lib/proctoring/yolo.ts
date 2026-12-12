@@ -80,21 +80,24 @@ export function appearance(rgb: Uint8Array, box: Detection) {
   );
 }
 
+function phoneSized(box: Detection) {
+  const ratio =
+    Math.min(box.w * side, box.h * 480) / Math.max(box.w * side, box.h * 480);
+  const area = box.w * box.h;
+  return (
+    ratio >= v.minAspect &&
+    ratio <= v.maxAspect &&
+    area >= v.minArea &&
+    area <= v.maxArea
+  );
+}
+
 export function context(
   box: Detection,
   s: Sample,
   keyboards: Detection[] = [],
 ) {
-  const ratio =
-    Math.min(box.w * side, box.h * 480) / Math.max(box.w * side, box.h * 480);
-  const area = box.w * box.h;
-  if (
-    ratio < v.minAspect ||
-    ratio > v.maxAspect ||
-    area < v.minArea ||
-    area > v.maxArea
-  )
-    return "";
+  if (!phoneSized(box)) return "";
   if (s.face) {
     const relative = Math.max(box.w, box.h * 0.75) / s.face.width;
     if (relative < v.minFaceRatio || relative > v.maxFaceRatio) return "";
@@ -126,6 +129,21 @@ export function context(
   )
     return "near keyboard";
   return box.y > v.deskY && box.score >= v.deskConfidence ? "desk zone" : "";
+}
+
+export function acceptPhone(
+  box: Detection,
+  sample: Sample,
+  keyboards: Detection[] = [],
+) {
+  if (box.score < v.minObject) return "";
+  // Context is a precision aid, not a hard gate: a phone held up with the hand
+  // out of frame still needs to reach review. The fallback still requires a
+  // phone-shaped box so giant false boxes cannot bypass the geometry checks.
+  return (
+    context(box, sample, keyboards) ||
+    (phoneSized(box) && box.score >= v.strongPhone ? "high confidence" : "")
+  );
 }
 
 export async function detect(
@@ -200,12 +218,13 @@ export async function detect(
         context: "",
       };
       if (competing >= v.conflict) other.push(box);
-      if (
-        score >= v.minObject &&
-        score > competing &&
-        (box.context = context(box, sample, keyboards))
-      )
-        phones.push(box);
+      if (score >= v.minObject && score > competing) {
+        const where = acceptPhone(box, sample, keyboards);
+        if (where) {
+          box.context = where;
+          phones.push(box);
+        }
+      }
     }
     return (
       phones
