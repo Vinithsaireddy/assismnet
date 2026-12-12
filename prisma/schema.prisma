@@ -1,0 +1,66 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Candidate {
+  id        String              @id @default(uuid())
+  name      String
+  email     String
+  createdAt DateTime            @default(now())
+  sessions  AssessmentSession[]
+
+  @@index([email])
+  @@index([name])
+}
+
+model AssessmentSession {
+  id               String           @id @default(uuid())
+  candidateId      String
+  candidate        Candidate        @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  sessionTokenHash String           @unique
+  status           String           @default("IN_PROGRESS") // IN_PROGRESS | SUBMITTED | EXPIRED
+  startedAt        DateTime         @default(now())
+  expiresAt        DateTime
+  submittedAt      DateTime?
+  language         String           @default("python")
+  submittedCode    String?
+  score            Int?
+  submissionSource String?          // MANUAL | AUTO_EXPIRATION | SYSTEM_EXPIRATION
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  consentRecord    ConsentRecord?
+  integrityEvents  IntegrityEvent[]
+
+  @@index([candidateId])
+  @@index([status])
+  @@index([startedAt])
+  @@index([expiresAt])
+}
+
+model ConsentRecord {
+  id               String            @id @default(uuid())
+  sessionId        String            @unique
+  session          AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  webcamConsent    Boolean
+  screenConsent    Boolean
+  consentTimestamp DateTime          @default(now())
+}
+
+model IntegrityEvent {
+  id              String            @id // Stable client-generated UUID or unique event ID for deduplication
+  sessionId       String
+  session         AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  eventType       String            // integrity_blur | integrity_focus | clipboard_paste | snapshot
+  clientTimestamp DateTime
+  serverTimestamp DateTime          @default(now())
+  metadata        String            // JSON-serialized metadata object
+  createdAt       DateTime          @default(now())
+
+  @@index([sessionId, clientTimestamp])
+  @@index([sessionId, eventType])
+}
