@@ -107,7 +107,7 @@ export default function CandidateExamStartPage() {
       const stream=await requestScreenShareStream();
       stream.getVideoTracks()[0].addEventListener("ended",()=>setSharing(false),{once:true});
       setSharing(true);
-    }catch{setFormError("Screen sharing was not granted. Select a screen to continue.")}
+    }catch(err){setFormError(err instanceof Error && err.message ? err.message : "Screen sharing was not granted. Select your entire screen to continue.")}
   }
 
   async function handleRunCameraCheck() {

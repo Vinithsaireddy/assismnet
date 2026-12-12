@@ -194,9 +194,11 @@ export function ExamMonitor({
             try {
               await requestScreenShareStream();
               setScreenLost(false);
-            } catch {
+            } catch (err) {
               notify(
-                "Unable to resume screen sharing. Check your browser permissions.",
+                err instanceof Error && err.message
+                  ? err.message
+                  : "Unable to resume screen sharing. Select your entire screen to continue.",
               );
             }
           }}

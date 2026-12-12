@@ -86,14 +86,31 @@ export async function requestScreenShareStream(): Promise<MediaStream> {
     );
   }
 
-  const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: true,
+  const displayMediaOptions = {
+    video: {
+      displaySurface: "monitor",
+    },
     audio: false,
-  });
+    monitorTypeSurfaces: "include",
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "exclude",
+  } as DisplayMediaStreamOptions;
+
+  const stream = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
 
   const tracks = stream.getVideoTracks();
   if (tracks.length === 0 || tracks[0].readyState !== "live") {
     throw new Error("Unable to acquire a live screen-share track.");
+  }
+
+  const settings = tracks[0].getSettings?.() as
+    | (MediaTrackSettings & { displaySurface?: string })
+    | undefined;
+  if (settings?.displaySurface && settings.displaySurface !== "monitor") {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error(
+      "Entire Screen sharing is required. Please try again and select 'Entire Screen' (sharing a single tab or window is not allowed)."
+    );
   }
 
   state.screenStream = stream;
