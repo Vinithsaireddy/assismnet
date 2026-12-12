@@ -1,5 +1,9 @@
 # SentinelEval — Proctored Technical Assessment Web Application
 
+## Recruiter exams · Phase 2
+
+See the [monitoring guide and test report](docs/exam-monitoring.md) for setup, browser limitations, risk weights, reviewer decisions, appeals and scheduled evidence deletion. The fixed 15-minute assessment and screen-recording rules below describe the separate legacy coding workspace.
+
 ## 1. Project Overview
 
 **SentinelEval** is a full-stack proctored coding assessment platform built for technical engineering evaluations. Candidates register with mandatory proctoring disclosures, enter a locked 15-minute two-panel coding workspace supporting **Python 3**, **JavaScript (Node.js)**, and **Java 17**, and write code while privacy-first telemetry monitors tab focus transitions, clipboard paste metadata, and 30-second visual heartbeats.
@@ -10,6 +14,17 @@ An internal, authentication-protected **Reviewer Audit Console** allows engineer
 
 ## 2. Key Features
 
+- **Recruiter Exam & Question Management (Phase 1)**:
+  - Role-based login (`/recruiter/login`) with `scrypt`-hashed passwords, account lockout, and `HttpOnly` sessions for `admin` and `recruiter` roles (`/recruiter/admin` for user provisioning and global audit logs).
+  - Exam CRUD (`/recruiter/exams`, `/recruiter/exams/[examId]`): title, description, instructions, duration, start/end windows, percentage or absolute passing marks, optional negative marking, question/option shuffling, and per-exam proctoring thresholds (`src/config/proctoring.ts`).
+  - Question bank supporting **MCQ (single correct)**, **MCQ (multiple correct with partial or all-or-nothing scoring)**, **Descriptive (rubric + max words)**, and **Coding (visible/hidden test cases, per-test marks, starter code)**.
+  - Publishing & versioning guards: prevents publishing without questions or valid passing criteria; locks scoring/proctoring fields on published exams that already have attempts (with one-click **Clone to New Version**).
+- **Assessment Dashboard & Grading (Phase 1)**:
+  - Live candidate attempts table with time remaining, status, score/percent, pass/fail result, risk level, search/filtering/sorting, and formula-injection-safe **CSV export**.
+  - Per-candidate attempt audit & grading (`/recruiter/attempts/[sessionId]`): auto-grades MCQs, provides manual grading UI with feedback notes for descriptive/coding responses, recomputes pass/fail, and records an immutable audit trail.
+- **Candidate Exam Flow (Phase 1)**:
+  - Public invite page (`/exam/[examId]`) showing exam instructions, proctoring disclosure, consent, camera/mic permissions, and a **pre-exam camera check** (lighting brightness/contrast + face visibility).
+  - Multi-question workspace (`/exam/[examId]/attempt/[sessionId]`) with question navigator, debounced server autosave + `localStorage` disconnect recovery, authoritative countdown timer, and live camera PiP.
 - **Candidate Onboarding & Compulsory Hardware Permissions (`UC-01`)**: Strict client + server Zod validation for name, email, and mandatory checkboxes, plus **compulsory live browser permissions** for **Camera (`getUserMedia`)** and **Screen Share (`getDisplayMedia`)** before the exam can start.
 - **Continuous Live Webcam & Screen Monitoring**: Live picture-in-picture (PiP) webcam preview stays ON throughout the exam. If either camera or screen sharing disconnects mid-exam, a blocking modal locks the editor until both streams are re-enabled (or the candidate submits and exits).
 - **Authoritative 15-Minute Server Lifecycle (`UC-04`)**: Backend timestamps (`startedAt`, `expiresAt`, `serverNow`) serve as the single source of truth. Browser refreshes or local system clock tampering cannot reset or extend the countdown. At `00:00`, the editor locks immediately and auto-submits the latest code within a documented 30-second network latency grace policy.
@@ -122,7 +137,9 @@ Environment variables in `.env`:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | `"file:./dev.db"` | Relative SQLite database file path (resolved portably inside `prisma/`) |
-| `REVIEWER_PASSCODE` | `"proctor-admin-2026"` | Demo reviewer passcode protecting `/reviewer/*` and `/api/reviewer/*` |
+| `ADMIN_EMAIL` | `"admin@sentineleval.local"` | Initial admin account email (bootstrapped when `User` table is empty) |
+| `ADMIN_PASSWORD` | `"Admin-Password-2026"` | Initial admin password (min 10 chars) |
+| `REVIEWER_PASSCODE` | `"proctor-admin-2026"` | Legacy reviewer passcode protecting `/reviewer/*` (set `LEGACY_REVIEWER_PASSCODE_ENABLED="false"` to disable) |
 | `ASSESSMENT_DURATION_SECONDS` | `"900"` | Authoritative assessment duration (900s = 15 minutes) |
 | `SUBMISSION_GRACE_SECONDS` | `"30"` | Grace window for in-flight network latency on `00:00` auto-submit |
 | `HEARTBEAT_INTERVAL_MS` | `"30000"` | Periodic synthetic visual snapshot interval (30 seconds) |

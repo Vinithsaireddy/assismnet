@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { assertReviewerAuthorized, handleApiError } from "@/lib/api/http";
+import { handleApiError } from "@/lib/api/http";
+import { assertAssessor } from "@/lib/api/guard";
 import { getAssessmentService } from "@/services/container";
 
 export async function GET(
@@ -7,7 +8,7 @@ export async function GET(
   context: { params: Promise<{ evidenceId: string }> }
 ) {
   try {
-    assertReviewerAuthorized(req);
+    assertAssessor(req);
     const { evidenceId } = await context.params;
     const service = getAssessmentService();
     const media = await service.getReviewerEvidenceMedia(evidenceId);

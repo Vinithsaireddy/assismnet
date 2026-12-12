@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { assertReviewerAuthorized, handleApiError } from "@/lib/api/http";
+import { handleApiError } from "@/lib/api/http";
+import { assertAssessor } from "@/lib/api/guard";
 import { getAssessmentService } from "@/services/container";
 import type { RiskLevel, SessionStatus } from "@/types/assessment";
 
 export async function GET(req: NextRequest) {
   try {
-    assertReviewerAuthorized(req);
+    assertAssessor(req);
 
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") ?? undefined;

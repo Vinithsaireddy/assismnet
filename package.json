@@ -17,7 +17,8 @@
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "evidence:purge": "tsx prisma/purge-events.ts"
   },
   "dependencies": {
     "@prisma/client": "5.22.0",
@@ -26,6 +27,7 @@
     "next": "15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sharp": "0.33.5",
     "tailwind-merge": "^2.5.4",
     "zod": "^3.23.8"
   },

@@ -29,6 +29,7 @@ import type {
   ISessionRepository,
   ListSessionsFilter,
 } from "./interfaces";
+import { runMigrations } from "./migrations";
 
 function resolveSqliteFilePath(customPath?: string): string {
   if (customPath) return customPath;
@@ -68,6 +69,7 @@ export function getSqliteDatabase(customPath?: string): NodeDatabaseSync {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   initializeSchema(db);
+  runMigrations(db);
 
   if (!customPath) {
     globalForSqlite.sqliteDbInstance = db;
@@ -294,9 +296,9 @@ function mapRowToSession(
  * maintaining 100% table & column parity with prisma/schema.prisma without external binary download failures.
  */
 export class SqliteSessionRepository implements ISessionRepository {
-  private readonly db: NodeDatabaseSync;
+  readonly db: NodeDatabaseSync;
 
-  constructor(customDbPath?: string) {
+  constructor(customDbPath?: string, private readonly legacyOnly = false) {
     this.db = getSqliteDatabase(customDbPath);
   }
 
@@ -373,7 +375,7 @@ export class SqliteSessionRepository implements ISessionRepository {
   ): Promise<AssessmentSessionEntity | null> {
     if (!includeDetails) {
       const row = this.db
-        .prepare(`SELECT * FROM "AssessmentSession" WHERE "id" = ?`)
+        .prepare(`SELECT * FROM "AssessmentSession" WHERE "id" = ? ${this.legacyOnly ? "AND examId IS NULL" : ""}`)
         .get(sessionId) as unknown as RawSessionRow | undefined;
       return row ? mapRowToSession(row) : null;
     }
@@ -387,7 +389,7 @@ export class SqliteSessionRepository implements ISessionRepository {
          FROM "AssessmentSession" s
          JOIN "Candidate" c ON c."id" = s."candidateId"
          LEFT JOIN "ConsentRecord" cr ON cr."sessionId" = s."id"
-         WHERE s."id" = ?`
+         WHERE s."id" = ? ${this.legacyOnly ? "AND s.examId IS NULL" : ""}`
       )
       .get(sessionId) as unknown as RawSessionRow | undefined;
 
@@ -547,7 +549,7 @@ export class SqliteSessionRepository implements ISessionRepository {
     evidenceId: string
   ): Promise<EvidenceRecordEntity | null> {
     const row = this.db
-      .prepare(`SELECT * FROM "EvidenceRecord" WHERE "id" = ?`)
+      .prepare(`SELECT * FROM "EvidenceRecord" WHERE "id" = ? ${this.legacyOnly ? "AND sessionId IN (SELECT id FROM AssessmentSession WHERE examId IS NULL)" : ""}`)
       .get(evidenceId) as unknown as RawEvidenceRow | undefined;
     return row ? mapRawEvidence(row) : null;
   }
@@ -569,7 +571,7 @@ export class SqliteSessionRepository implements ISessionRepository {
   async listSessionsForReviewer(
     filter?: ListSessionsFilter
   ): Promise<AssessmentSessionEntity[]> {
-    const clauses: string[] = [];
+    const clauses: string[] = this.legacyOnly ? ["s.examId IS NULL"] : [];
     const args: (string | number)[] = [];
 
     if (filter?.status) {

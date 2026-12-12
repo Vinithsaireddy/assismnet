@@ -47,9 +47,11 @@ export default function CandidateSubmissionResultClient() {
     const creds = loadSessionCredentials(sessionId);
     if (!creds?.sessionToken) return;
 
-    fetch(`/api/sessions/${sessionId}`, {
-      headers: { "x-session-token": creds.sessionToken },
-    })
+    const headers = { "x-session-token": creds.sessionToken };
+    fetch(`/api/sessions/${sessionId}`, { headers })
+      .then((res) => res.status === 404
+        ? fetch(`/api/exam-attempts/${sessionId}`, { headers })
+        : res)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) {

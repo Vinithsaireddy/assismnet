@@ -24,7 +24,14 @@ export default function HomePage() {
             </span>
           </div>
 
-          <nav className="flex items-center gap-4">
+          <nav className="flex items-center gap-3">
+            <Link
+              href="/recruiter/exams"
+              data-testid="landing-recruiter-btn"
+              className="text-sm text-indigo-300 hover:text-white px-3 py-1.5 rounded-md border border-indigo-500/30 hover:border-indigo-400 transition-colors flex items-center gap-1.5"
+            >
+              Recruiter Console
+            </Link>
             <Link
               href="/reviewer/sessions"
               className="text-sm text-slate-300 hover:text-white px-3 py-1.5 rounded-md border border-slate-800 hover:border-slate-700 transition-colors flex items-center gap-1.5"
