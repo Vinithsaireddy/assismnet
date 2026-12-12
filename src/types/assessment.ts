@@ -6,7 +6,26 @@ export type IntegrityEventType =
   | "integrity_blur"
   | "integrity_focus"
   | "clipboard_paste"
-  | "snapshot";
+  | "snapshot"
+  | "phone_detected"
+  | "face_missing"
+  | "multiple_faces"
+  | "camera_obstructed"
+  | "multiple_tabs_detected"
+  | "prolonged_tab_away";
+
+export type ViolationType =
+  | "PHONE_DETECTED"
+  | "MULTIPLE_TAB_SWITCH"
+  | "PROLONGED_TAB_SWITCH_RECORDING"
+  | "PROLONGED_TAB_RETURN_SNAPSHOT"
+  | "FACE_MISSING"
+  | "MULTIPLE_FACES"
+  | "CAMERA_OBSTRUCTED";
+
+export type EvidenceMediaType = "SNAPSHOT" | "SCREEN_RECORDING";
+
+export type RiskLevel = "LOW" | "MODERATE" | "HIGH" | "CRITICAL";
 
 export type SubmissionSource =
   | "MANUAL"
@@ -39,6 +58,21 @@ export interface IntegrityEventEntity {
   createdAt: Date;
 }
 
+export interface EvidenceRecordEntity {
+  id: string;
+  sessionId: string;
+  violationType: ViolationType;
+  mediaType: EvidenceMediaType;
+  mimeType: string;
+  storageKey: string;
+  byteSize: number;
+  durationMs: number | null;
+  clientTimestamp: Date;
+  serverTimestamp: Date;
+  metadata: string; // JSON string
+  createdAt: Date;
+}
+
 export interface AssessmentSessionEntity {
   id: string;
   candidateId: string;
@@ -56,6 +90,7 @@ export interface AssessmentSessionEntity {
   candidate?: CandidateEntity;
   consentRecord?: ConsentRecordEntity | null;
   integrityEvents?: IntegrityEventEntity[];
+  evidenceRecords?: EvidenceRecordEntity[];
 }
 
 export interface StartSessionInput {
@@ -87,6 +122,19 @@ export interface BatchTelemetryInput {
   events: TelemetryEventPayload[];
 }
 
+export interface UploadEvidenceInput {
+  id: string;
+  sessionId: string;
+  sessionToken: string;
+  violationType: ViolationType;
+  mediaType: EvidenceMediaType;
+  mimeType: string;
+  base64Data: string; // raw base64 or data URL
+  durationMs?: number | null;
+  clientTimestamp: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface SubmitSessionInput {
   sessionId: string;
   sessionToken: string;
@@ -102,11 +150,23 @@ export interface IntegrityFlag {
     | "LARGE_CLIPBOARD_PASTE"
     | "MISSING_HEARTBEATS"
     | "SUSPICIOUS_SEQUENCE"
-    | "CORRUPT_METADATA";
+    | "CORRUPT_METADATA"
+    | "PHONE_DETECTED_FLAG"
+    | "FACE_VIOLATION_FLAG"
+    | "CAMERA_OBSTRUCTED_FLAG"
+    | "PROLONGED_TAB_ABSENCE_FLAG"
+    | "REPEATED_SUSPICIOUS_ACTIVITY";
   severity: "LOW" | "MEDIUM" | "HIGH";
   title: string;
   description: string;
   relatedEventIds: string[];
+}
+
+export interface RiskAssessment {
+  riskLevel: RiskLevel;
+  riskScore: number;
+  isHighRiskAlert: boolean;
+  reasons: string[];
 }
 
 export interface IntegritySummary {
@@ -115,8 +175,16 @@ export interface IntegritySummary {
   totalFocusEvents: number;
   totalPasteEvents: number;
   totalSnapshotEvents: number;
+  totalPhoneViolations: number;
+  totalFaceViolations: number;
+  totalCameraObstructions: number;
+  totalProlongedTabAbsences: number;
+  totalEvidenceCount: number;
+  totalSnapshotEvidenceCount: number;
+  totalRecordingEvidenceCount: number;
   flaggedEventCount: number;
   flags: IntegrityFlag[];
+  risk: RiskAssessment;
   hasCorruptTelemetry: boolean;
   hasMissingTelemetryWarning: boolean;
   corruptEventIds: string[];
@@ -134,6 +202,11 @@ export interface ReviewerSessionSummary {
   score: number | null;
   totalIntegrityEvents: number;
   flaggedEventCount: number;
+  evidenceCount: number;
+  riskLevel: RiskLevel;
+  riskScore: number;
+  isHighRiskAlert: boolean;
+  riskReasons: string[];
 }
 
 export interface ParsedIntegrityEvent {
@@ -146,6 +219,20 @@ export interface ParsedIntegrityEvent {
   isCorrupt: boolean;
   isFlagged: boolean;
   flagReasons: string[];
+}
+
+export interface ReviewerEvidenceItem {
+  id: string;
+  sessionId: string;
+  violationType: ViolationType;
+  mediaType: EvidenceMediaType;
+  mimeType: string;
+  byteSize: number;
+  durationMs: number | null;
+  clientTimestamp: string;
+  serverTimestamp: string;
+  mediaUrl: string;
+  metadata: Record<string, unknown>;
 }
 
 export interface ReviewerSessionDetail {
@@ -169,5 +256,6 @@ export interface ReviewerSessionDetail {
   submittedCode: string | null;
   score: number | null;
   events: ParsedIntegrityEvent[];
+  evidence: ReviewerEvidenceItem[];
   integritySummary: IntegritySummary;
 }

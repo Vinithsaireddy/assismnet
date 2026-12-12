@@ -1,10 +1,13 @@
 import type {
   AssessmentSessionEntity,
-  IntegrityEventEntity,
+  EvidenceMediaType,
+  EvidenceRecordEntity,
   IntegrityEventType,
+  RiskLevel,
   SessionStatus,
   SubmissionSource,
   SupportedLanguage,
+  ViolationType,
 } from "@/types/assessment";
 
 export interface CreateSessionRecordInput {
@@ -28,6 +31,20 @@ export interface CreateIntegrityEventRecord {
   metadata: string;
 }
 
+export interface CreateEvidenceRecordInput {
+  id: string;
+  sessionId: string;
+  violationType: ViolationType;
+  mediaType: EvidenceMediaType;
+  mimeType: string;
+  storageKey: string;
+  byteSize: number;
+  durationMs: number | null;
+  clientTimestamp: Date;
+  serverTimestamp: Date;
+  metadata: string;
+}
+
 export interface FinalizeSubmissionParams {
   sessionId: string;
   finalStatus: "SUBMITTED" | "EXPIRED";
@@ -40,6 +57,8 @@ export interface FinalizeSubmissionParams {
 export interface ListSessionsFilter {
   search?: string;
   status?: SessionStatus;
+  riskLevel?: RiskLevel;
+  onlyHighRisk?: boolean;
   sortOrder?: "asc" | "desc";
 }
 
@@ -53,28 +72,20 @@ export interface ISessionRepository {
     includeDetails?: boolean
   ): Promise<AssessmentSessionEntity | null>;
 
-  /**
-   * Atomically transitions a session from IN_PROGRESS to SUBMITTED or EXPIRED.
-   * Returns true if this call finalized the session, or false if the session was already finalized concurrently.
-   */
   atomicFinalizeSession(params: FinalizeSubmissionParams): Promise<boolean>;
 
-  /**
-   * Transitions all overdue IN_PROGRESS sessions whose expiresAt + graceBuffer < now to EXPIRED.
-   */
   expireOverdueSessions(cutoffTime: Date): Promise<number>;
 
-  /**
-   * Inserts telemetry events while ignoring duplicate event IDs (idempotent deduplication).
-   * Returns count of newly inserted events and count of skipped duplicates.
-   */
   insertTelemetryEvents(
     events: CreateIntegrityEventRecord[]
   ): Promise<{ inserted: number; duplicatesSkipped: number }>;
 
-  /**
-   * Updates draft code/language optionally during active session if needed, without changing status.
-   */
+  insertEvidenceRecord(
+    record: CreateEvidenceRecordInput
+  ): Promise<{ inserted: boolean; record: EvidenceRecordEntity }>;
+
+  findEvidenceById(evidenceId: string): Promise<EvidenceRecordEntity | null>;
+
   saveDraftCode(
     sessionId: string,
     code: string,

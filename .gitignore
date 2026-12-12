@@ -5,14 +5,16 @@ node_modules/
 
 # Next.js
 .next/
+.next-prod/
 out/
 build/
 
-# Database
+# Database & Private Evidence Storage
 prisma/*.db
 prisma/*.db-journal
 prisma/*.db-wal
 prisma/*.db-shm
+prisma/evidence_store/
 *.sqlite
 *.sqlite3
 

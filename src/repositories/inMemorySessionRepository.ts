@@ -3,11 +3,13 @@ import type {
   AssessmentSessionEntity,
   CandidateEntity,
   ConsentRecordEntity,
+  EvidenceRecordEntity,
   IntegrityEventEntity,
   SessionStatus,
   SupportedLanguage,
 } from "@/types/assessment";
 import type {
+  CreateEvidenceRecordInput,
   CreateIntegrityEventRecord,
   CreateSessionRecordInput,
   FinalizeSubmissionParams,
@@ -15,15 +17,12 @@ import type {
   ListSessionsFilter,
 } from "./interfaces";
 
-/**
- * Clean, thread-safe (single-loop atomic) in-memory repository implementing ISessionRepository.
- * Useful for fast unit/integration testing and fallback isolation without SQLite file locking.
- */
 export class InMemorySessionRepository implements ISessionRepository {
   private candidates = new Map<string, CandidateEntity>();
   private sessions = new Map<string, AssessmentSessionEntity>();
   private consents = new Map<string, ConsentRecordEntity>();
   private events = new Map<string, IntegrityEventEntity>();
+  private evidence = new Map<string, EvidenceRecordEntity>();
 
   async createSessionWithConsent(
     input: CreateSessionRecordInput
@@ -72,6 +71,7 @@ export class InMemorySessionRepository implements ISessionRepository {
       candidate,
       consentRecord: consent,
       integrityEvents: [],
+      evidenceRecords: [],
     };
   }
 
@@ -93,12 +93,18 @@ export class InMemorySessionRepository implements ISessionRepository {
       .sort(
         (a, b) => a.clientTimestamp.getTime() - b.clientTimestamp.getTime()
       );
+    const evidenceRecords = Array.from(this.evidence.values())
+      .filter((ev) => ev.sessionId === sessionId)
+      .sort(
+        (a, b) => a.clientTimestamp.getTime() - b.clientTimestamp.getTime()
+      );
 
     return {
       ...session,
       candidate,
       consentRecord,
       integrityEvents,
+      evidenceRecords,
     };
   }
 
@@ -110,7 +116,6 @@ export class InMemorySessionRepository implements ISessionRepository {
       return false;
     }
 
-    // Synchronous check-and-set guarantees atomicity in JS event loop
     session.status = params.finalStatus;
     session.submittedCode = params.submittedCode;
     session.language = params.language;
@@ -157,6 +162,28 @@ export class InMemorySessionRepository implements ISessionRepository {
     return { inserted, duplicatesSkipped };
   }
 
+  async insertEvidenceRecord(
+    record: CreateEvidenceRecordInput
+  ): Promise<{ inserted: boolean; record: EvidenceRecordEntity }> {
+    const existing = this.evidence.get(record.id);
+    if (existing) {
+      return { inserted: false, record: existing };
+    }
+
+    const created: EvidenceRecordEntity = {
+      ...record,
+      createdAt: record.serverTimestamp,
+    };
+    this.evidence.set(record.id, created);
+    return { inserted: true, record: created };
+  }
+
+  async findEvidenceById(
+    evidenceId: string
+  ): Promise<EvidenceRecordEntity | null> {
+    return this.evidence.get(evidenceId) ?? null;
+  }
+
   async saveDraftCode(
     sessionId: string,
     code: string,
@@ -179,6 +206,9 @@ export class InMemorySessionRepository implements ISessionRepository {
       consentRecord: this.consents.get(session.id) ?? null,
       integrityEvents: Array.from(this.events.values()).filter(
         (e) => e.sessionId === session.id
+      ),
+      evidenceRecords: Array.from(this.evidence.values()).filter(
+        (ev) => ev.sessionId === session.id
       ),
     }));
 
@@ -204,7 +234,6 @@ export class InMemorySessionRepository implements ISessionRepository {
     return list;
   }
 
-  /** Helper for unit/integration tests to inject raw/corrupt events */
   injectRawEvent(raw: IntegrityEventEntity) {
     this.events.set(raw.id, raw);
   }

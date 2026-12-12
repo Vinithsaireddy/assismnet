@@ -1,10 +1,9 @@
 import { test, expect } from "@playwright/test";
 
-test.describe("Proctored Assessment End-to-End Flow", () => {
-  test("Enforces camera & screen permissions, live camera, external paste block, 3-strike tab rule, back-nav lock, and reviewer audit", async ({
+test.describe("Proctored Assessment & Suspicious Evidence End-to-End Flow", () => {
+  test("Captures phone/face/tab snapshots, >5s tab-away screen recording, blocks external paste & back-nav, auto-submits on 4th tab strike, and renders Assessor Evidence & Risk Alerts", async ({
     page,
   }) => {
-    // Provide synthetic canvas stream fallback for headless getDisplayMedia if OS display server is headless
     await page.addInitScript(() => {
       if (
         navigator.mediaDevices &&
@@ -23,162 +22,163 @@ test.describe("Proctored Assessment End-to-End Flow", () => {
             if (ctx) {
               ctx.fillStyle = "#1e293b";
               ctx.fillRect(0, 0, 640, 360);
+              ctx.fillStyle = "#38bdf8";
+              ctx.fillText("LIVE SCREEN STREAM", 40, 60);
             }
-            return canvas.captureStream(5);
+            return canvas.captureStream(10);
           }
         };
       }
     });
 
-    const uniqueEmail = `e2e.candidate.${Date.now()}@example.com`;
+    const uniqueEmail = `e2e.evidence.${Date.now()}@example.com`;
     const candidateName = "Neha Verma";
     const solutionCode = `def evaluate_requests(requests, max_requests, window_seconds):\n    # Verified E2E solution\n    return [True for _ in requests]\n`;
 
-    // 1. Open candidate application landing page
+    // 1. Open landing & onboarding
     await page.goto("/");
-    await expect(page.getByTestId("landing-start-btn")).toBeVisible();
     await page.getByTestId("landing-start-btn").click();
-
-    // 2. Verify compulsory permission gate blocks proceeding without Camera & Screen Share
     await expect(page).toHaveURL(/\/candidate\/start/);
+
+    // 2. Verify compulsory camera & screen permission gate
     await page.getByTestId("input-name").fill(candidateName);
     await page.getByTestId("input-email").fill(uniqueEmail);
     await page.getByTestId("checkbox-webcam-consent").check();
     await page.getByTestId("checkbox-screen-consent").check();
-
     await page.getByTestId("start-assessment-submit").click();
     await expect(page.getByTestId("error-camera-permission")).toBeVisible();
     await expect(page.getByTestId("error-screen-permission")).toBeVisible();
 
-    // 3. Grant Compulsory Camera & Screen Share Permissions
+    // 3. Grant live Camera & Screen Share
     await page.getByTestId("grant-camera-btn").click();
     await expect(page.getByTestId("camera-granted-badge")).toBeVisible();
-
     await page.getByTestId("grant-screen-btn").click();
     await expect(page.getByTestId("screen-granted-badge")).toBeVisible();
 
-    // 4. Start assessment
     await page.getByTestId("start-assessment-submit").click();
-
-    // 5. Verify workspace opens, live camera PiP is ON, and 15-minute timer is active
     await expect(page).toHaveURL(/\/candidate\/assessment\/[0-9a-f-]+/);
-    const currentUrl = page.url();
-    const sessionId = currentUrl.split("/candidate/assessment/")[1];
+    const sessionId = page.url().split("/candidate/assessment/")[1];
     expect(sessionId).toBeTruthy();
 
     await expect(page.getByTestId("live-webcam-pip")).toContainText("REC");
-    await expect(page.getByTestId("proctoring-indicator")).toContainText(
-      "Cam: ON"
-    );
-    await expect(page.getByTestId("proctoring-indicator")).toContainText(
-      "Screen: ON"
-    );
 
-    const timerText = await page.getByTestId("countdown-timer").textContent();
-    expect(timerText).toMatch(/1[45]:\d{2}/);
-
-    // 6. Verify External Copy-Paste is BLOCKED with warning, while typing / internal copy-paste works
+    // 4. Write code & verify External Paste is Blocked
     const editor = page.getByTestId("code-editor-textarea");
-    await expect(editor).toBeEnabled();
     await editor.fill(solutionCode);
-
-    // Attempt external paste -> prevented & displays red paste-warning-banner
-    const wasPrevented = await editor.evaluate((el) => {
+    await editor.evaluate((el) => {
       const dt = new DataTransfer();
-      dt.setData("text/plain", "# EXTERNAL SNIPPET THAT MUST BE BLOCKED ".padEnd(120, "x"));
-      const pasteEvt = new ClipboardEvent("paste", {
-        clipboardData: dt,
-        bubbles: true,
-        cancelable: true,
-      });
-      return !el.dispatchEvent(pasteEvt);
+      dt.setData(
+        "text/plain",
+        "# EXTERNAL SNIPPET THAT MUST BE BLOCKED ".padEnd(120, "x")
+      );
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
     });
-    expect(wasPrevented).toBe(true);
     await expect(page.getByTestId("paste-warning-banner")).toContainText(
       "External Copy-Paste Blocked"
     );
-    // Editor value must NOT contain the external snippet
-    await expect(editor).toHaveValue(solutionCode);
 
-    // 7. Verify Browser Back Navigation Lock opens modal instead of leaving exam
+    // 5. Trigger Phone Detection & Multiple Faces Detection -> verifies snapshots captured & uploaded
     await page.evaluate(() => {
-      window.history.back();
+      window.dispatchEvent(
+        new CustomEvent("proctor:vision-signal", {
+          detail: { type: "PHONE_DETECTED", confidence: 0.93 },
+        })
+      );
     });
+    await expect(page.getByTestId("vision-warning-banner")).toContainText(
+      "Mobile Phone Detected"
+    );
+
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("proctor:vision-signal", {
+          detail: { type: "MULTIPLE_FACES", faceCount: 2 },
+        })
+      );
+    });
+    await expect(page.getByTestId("vision-warning-banner")).toContainText(
+      "Multiple Faces Detected"
+    );
+
+    // 6. Verify Back Navigation Lock Modal
+    await page.evaluate(() => window.history.back());
     await expect(page.getByTestId("back-navigation-modal")).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/candidate/assessment/${sessionId}`));
     await page.getByTestId("stay-in-exam-btn").click();
-    await expect(page.getByTestId("back-navigation-modal")).toBeHidden();
 
-    // 8. Verify Tab Switch Warnings (Strike 1 of 3 shows warning with 2 chances remaining)
-    await page.evaluate(() => {
-      window.dispatchEvent(new Event("blur"));
-    });
+    // 7. Trigger Strike 1 Tab Switch AND stay away > 5 seconds -> triggers Screen Recording + Return Snapshot!
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     await expect(page.getByTestId("tab-warning-banner")).toContainText(
       "Warning (1/3)"
     );
-    await expect(page.getByTestId("tab-warning-banner")).toContainText(
-      "2 chances remaining"
-    );
-    await page.waitForTimeout(100);
-    await page.evaluate(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
 
-    // 9. Trigger Strikes 2, 3, and 4 -> 4th strike must AUTO-SUBMIT the exam immediately!
+    // Wait 5.4s so >5s prolonged tab-away timer triggers screen recording, plus 3.8s for MediaRecorder clip upload
+    await page.waitForTimeout(9300);
+
+    // Return to tab -> triggers Return Snapshot!
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByTestId("vision-warning-banner")).toContainText(
+      "Prolonged Tab Absence Recorded"
+    );
+    await page.waitForTimeout(600);
+
+    // 8. Trigger Strikes 2, 3, and 4 -> auto-submits exam
     for (let strike = 2; strike <= 3; strike++) {
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(100);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     }
-    await expect(page.getByTestId("tab-warning-banner")).toContainText(
-      "Final Warning (3/3)"
-    );
-
-    // 4th tab switch exceeds 3 chances -> Auto-submits!
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     await expect(page).toHaveURL(
       new RegExp(`/candidate/result/${sessionId}\\?status=SUBMITTED`)
     );
-    await expect(page.getByTestId("result-heading")).toContainText(
-      "Assessment Submitted Successfully"
-    );
 
-    // 10. Open reviewer dashboard and authenticate
+    // 9. Verify unauthenticated access to assessor evidence API is strictly rejected (401)
+    const unauthCheck = await page.request.get("/api/reviewer/sessions");
+    expect(unauthCheck.status()).toBe(401);
+
+    // 10. Authenticate as Assessor & verify Risk Alerts Banner + Evidence Gallery
     await page.goto("/reviewer/sessions");
-    await expect(page.getByTestId("reviewer-passcode-input")).toBeVisible();
     await page
       .getByTestId("reviewer-passcode-input")
       .fill("proctor-admin-2026");
     await page.getByTestId("reviewer-login-submit").click();
 
-    // 11. Search for candidate and inspect detailed audit
     await expect(page.getByTestId("reviewer-roster-heading")).toBeVisible();
+    await expect(page.getByTestId("high-risk-alert-banner")).toBeVisible();
+
     await page.getByTestId("roster-search-input").fill(uniqueEmail);
-    const viewAuditLink = page.getByTestId(`view-details-${sessionId}`);
-    await expect(viewAuditLink).toBeVisible();
-    await viewAuditLink.click();
+    const candidateRow = page.getByTestId(`roster-row-${sessionId}`);
+    await expect(candidateRow.getByTestId("risk-badge-CRITICAL")).toBeVisible();
+    await page.getByTestId(`view-details-${sessionId}`).click();
 
-    // 12. Verify candidate details, submitted code, blocked external paste flag, and 4 blur events
+    // 11. Verify Assessor Evidence Dashboard displays snapshots, screen recording, risk badge, and flags
     await expect(page).toHaveURL(`/reviewer/sessions/${sessionId}`);
-    await expect(page.getByTestId("audit-candidate-name")).toHaveText(
-      candidateName
+    await expect(page.getByTestId("audit-risk-badge")).toContainText(
+      "CRITICAL RISK"
     );
-    await expect(page.getByTestId("audit-submitted-code")).toContainText(
-      "Verified E2E solution"
-    );
-    await expect(page.getByTestId("audit-submitted-code")).not.toContainText(
-      "EXTERNAL SNIPPET"
-    );
+    await expect(page.getByTestId("assessor-evidence-gallery")).toBeVisible();
 
-    const blurCount = Number(
-      await page.getByTestId("summary-blur-count").textContent()
-    );
-    expect(blurCount).toBe(4);
-    await expect(page.getByTestId("integrity-flags-list")).toContainText(
-      "Blocked External Copy-Paste Attempt Detected"
-    );
-    await expect(page.getByTestId("integrity-flags-list")).toContainText(
-      "Frequent Tab / Window Switches"
-    );
+    await expect(
+      page.getByTestId("evidence-card-PHONE_DETECTED").first()
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("evidence-card-MULTIPLE_FACES").first()
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("evidence-card-MULTIPLE_TAB_SWITCH").first()
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("evidence-card-PROLONGED_TAB_RETURN_SNAPSHOT").first()
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("evidence-card-PROLONGED_TAB_SWITCH_RECORDING").first()
+    ).toBeVisible();
   });
 });

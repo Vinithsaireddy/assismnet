@@ -12,13 +12,17 @@ import type {
   AssessmentSessionEntity,
   CandidateEntity,
   ConsentRecordEntity,
+  EvidenceMediaType,
+  EvidenceRecordEntity,
   IntegrityEventEntity,
   IntegrityEventType,
   SessionStatus,
   SubmissionSource,
   SupportedLanguage,
+  ViolationType,
 } from "@/types/assessment";
 import type {
+  CreateEvidenceRecordInput,
   CreateIntegrityEventRecord,
   CreateSessionRecordInput,
   FinalizeSubmissionParams,
@@ -134,6 +138,28 @@ export function initializeSchema(db: NodeDatabaseSync): void {
       ON "IntegrityEvent"("sessionId", "clientTimestamp");
     CREATE INDEX IF NOT EXISTS "IntegrityEvent_sessionId_eventType_idx"
       ON "IntegrityEvent"("sessionId", "eventType");
+
+    CREATE TABLE IF NOT EXISTS "EvidenceRecord" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "violationType" TEXT NOT NULL,
+      "mediaType" TEXT NOT NULL,
+      "mimeType" TEXT NOT NULL,
+      "storageKey" TEXT NOT NULL,
+      "byteSize" INTEGER NOT NULL,
+      "durationMs" INTEGER,
+      "clientTimestamp" TEXT NOT NULL,
+      "serverTimestamp" TEXT NOT NULL,
+      "metadata" TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL,
+      CONSTRAINT "EvidenceRecord_sessionId_fkey"
+        FOREIGN KEY ("sessionId") REFERENCES "AssessmentSession"("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS "EvidenceRecord_sessionId_clientTimestamp_idx"
+      ON "EvidenceRecord"("sessionId", "clientTimestamp");
+    CREATE INDEX IF NOT EXISTS "EvidenceRecord_sessionId_violationType_idx"
+      ON "EvidenceRecord"("sessionId", "violationType");
   `);
 }
 
@@ -171,9 +197,42 @@ interface RawEventRow {
   createdAt: string;
 }
 
+interface RawEvidenceRow {
+  id: string;
+  sessionId: string;
+  violationType: string;
+  mediaType: string;
+  mimeType: string;
+  storageKey: string;
+  byteSize: number;
+  durationMs: number | null;
+  clientTimestamp: string;
+  serverTimestamp: string;
+  metadata: string;
+  createdAt: string;
+}
+
+function mapRawEvidence(e: RawEvidenceRow): EvidenceRecordEntity {
+  return {
+    id: e.id,
+    sessionId: e.sessionId,
+    violationType: e.violationType as ViolationType,
+    mediaType: e.mediaType as EvidenceMediaType,
+    mimeType: e.mimeType,
+    storageKey: e.storageKey,
+    byteSize: Number(e.byteSize),
+    durationMs: e.durationMs !== null && e.durationMs !== undefined ? Number(e.durationMs) : null,
+    clientTimestamp: new Date(e.clientTimestamp),
+    serverTimestamp: new Date(e.serverTimestamp),
+    metadata: e.metadata,
+    createdAt: new Date(e.createdAt),
+  };
+}
+
 function mapRowToSession(
   row: RawSessionRow,
-  events?: RawEventRow[]
+  events?: RawEventRow[],
+  evidenceRows?: RawEvidenceRow[]
 ): AssessmentSessionEntity {
   const candidate: CandidateEntity | undefined = row.cand_id
     ? {
@@ -226,6 +285,7 @@ function mapRowToSession(
     candidate,
     consentRecord,
     integrityEvents,
+    evidenceRecords: evidenceRows?.map(mapRawEvidence),
   };
 }
 
@@ -341,7 +401,15 @@ export class SqliteSessionRepository implements ISessionRepository {
       )
       .all(sessionId) as unknown as RawEventRow[];
 
-    return mapRowToSession(row, events);
+    const evidenceRows = this.db
+      .prepare(
+        `SELECT * FROM "EvidenceRecord"
+         WHERE "sessionId" = ?
+         ORDER BY "clientTimestamp" ASC, "serverTimestamp" ASC`
+      )
+      .all(sessionId) as unknown as RawEvidenceRow[];
+
+    return mapRowToSession(row, events, evidenceRows);
   }
 
   async atomicFinalizeSession(
@@ -432,6 +500,58 @@ export class SqliteSessionRepository implements ISessionRepository {
     return { inserted, duplicatesSkipped };
   }
 
+  async insertEvidenceRecord(
+    record: CreateEvidenceRecordInput
+  ): Promise<{ inserted: boolean; record: EvidenceRecordEntity }> {
+    const existing = await this.findEvidenceById(record.id);
+    if (existing) {
+      return { inserted: false, record: existing };
+    }
+
+    const serverIso = record.serverTimestamp.toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO "EvidenceRecord" (
+           "id", "sessionId", "violationType", "mediaType", "mimeType",
+           "storageKey", "byteSize", "durationMs",
+           "clientTimestamp", "serverTimestamp", "metadata", "createdAt"
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        record.id,
+        record.sessionId,
+        record.violationType,
+        record.mediaType,
+        record.mimeType,
+        record.storageKey,
+        record.byteSize,
+        record.durationMs ?? null,
+        record.clientTimestamp.toISOString(),
+        serverIso,
+        record.metadata,
+        serverIso
+      );
+
+    const fetched = await this.findEvidenceById(record.id);
+    return {
+      inserted: Number(res.changes) === 1,
+      record:
+        fetched ?? {
+          ...record,
+          createdAt: record.serverTimestamp,
+        },
+    };
+  }
+
+  async findEvidenceById(
+    evidenceId: string
+  ): Promise<EvidenceRecordEntity | null> {
+    const row = this.db
+      .prepare(`SELECT * FROM "EvidenceRecord" WHERE "id" = ?`)
+      .get(evidenceId) as unknown as RawEvidenceRow | undefined;
+    return row ? mapRawEvidence(row) : null;
+  }
+
   async saveDraftCode(
     sessionId: string,
     code: string,
@@ -490,9 +610,18 @@ export class SqliteSessionRepository implements ISessionRepository {
        ORDER BY "clientTimestamp" ASC, "serverTimestamp" ASC`
     );
 
+    const allEvidenceStmt = this.db.prepare(
+      `SELECT * FROM "EvidenceRecord"
+       WHERE "sessionId" = ?
+       ORDER BY "clientTimestamp" ASC, "serverTimestamp" ASC`
+    );
+
     return rows.map((row) => {
       const evs = allEventsStmt.all(row.id) as unknown as RawEventRow[];
-      return mapRowToSession(row, evs);
+      const evidenceRows = allEvidenceStmt.all(
+        row.id
+      ) as unknown as RawEvidenceRow[];
+      return mapRowToSession(row, evs, evidenceRows);
     });
   }
 }

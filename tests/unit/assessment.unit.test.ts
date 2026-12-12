@@ -24,6 +24,11 @@ import {
   evaluateEditorPaste,
   evaluateTabSwitchStrike,
 } from "@/lib/proctoring/pasteAndTabGuard";
+import {
+  analyzeRgbaFramePixels,
+  isCameraObstructedMetrics,
+} from "@/lib/proctoring/evidenceMonitor";
+import { computeRiskAssessment } from "@/lib/flags/analyzer";
 import type { IntegrityEventEntity } from "@/types/assessment";
 
 describe("1-3. Candidate Input, Email, and Consent Validation", () => {
@@ -440,5 +445,105 @@ describe("14. Strict Proctoring Controls: Internal vs External Paste & 3-Strike 
     const s4 = evaluateTabSwitchStrike(4, 3);
     expect(s4.shouldAutoSubmit).toBe(true);
     expect(s4.remainingChances).toBe(0);
+  });
+});
+
+describe("15. AI Vision Frame Analysis & Automated Risk Alerts", () => {
+  it("detects covered/obstructed dark camera frames accurately", () => {
+    const w = 32;
+    const h = 24;
+    const darkRgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < darkRgba.length; i += 4) {
+      darkRgba[i] = 4;
+      darkRgba[i + 1] = 4;
+      darkRgba[i + 2] = 5;
+      darkRgba[i + 3] = 255;
+    }
+    const darkMetrics = analyzeRgbaFramePixels(darkRgba, w, h);
+    expect(isCameraObstructedMetrics(darkMetrics)).toBe(true);
+  });
+
+  it("distinguishes single face vs multiple faces and detects emissive phone screen clusters", () => {
+    const w = 64;
+    const h = 48;
+    const frame = new Uint8ClampedArray(w * h * 4);
+    // Neutral dark-gray background with mild variance
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const base = 40 + ((x + y) % 20);
+        frame[idx] = base;
+        frame[idx + 1] = base;
+        frame[idx + 2] = base;
+        frame[idx + 3] = 255;
+      }
+    }
+
+    // Paint Face #1 on left (x: 4..18, y: 12..34) using warm skin RGB (210, 155, 125)
+    for (let y = 12; y < 34; y++) {
+      for (let x = 4; x < 18; x++) {
+        const idx = (y * w + x) * 4;
+        frame[idx] = 210;
+        frame[idx + 1] = 155;
+        frame[idx + 2] = 125;
+      }
+    }
+
+    const oneFaceMetrics = analyzeRgbaFramePixels(frame, w, h);
+    expect(isCameraObstructedMetrics(oneFaceMetrics)).toBe(false);
+    expect(oneFaceMetrics.skinToneClusterCount).toBe(1);
+
+    // Paint Face #2 separated on right (x: 44..58, y: 12..34)
+    for (let y = 12; y < 34; y++) {
+      for (let x = 44; x < 58; x++) {
+        const idx = (y * w + x) * 4;
+        frame[idx] = 210;
+        frame[idx + 1] = 155;
+        frame[idx + 2] = 125;
+      }
+    }
+
+    // Paint bright cool-blue emissive phone display rectangle at bottom center (x: 24..38, y: 34..46)
+    for (let y = 34; y < 46; y++) {
+      for (let x = 24; x < 38; x++) {
+        const idx = (y * w + x) * 4;
+        frame[idx] = 225;
+        frame[idx + 1] = 240;
+        frame[idx + 2] = 255;
+      }
+    }
+
+    const multiAndPhoneMetrics = analyzeRgbaFramePixels(frame, w, h);
+    expect(multiAndPhoneMetrics.skinToneClusterCount).toBeGreaterThanOrEqual(2);
+    expect(multiAndPhoneMetrics.phoneLikeScreenClusterDetected).toBe(true);
+  });
+
+  it("escalates candidate Risk Alerts to HIGH or CRITICAL on repeated suspicious activities", () => {
+    const lowRisk = computeRiskAssessment({
+      totalBlurEvents: 1,
+      blockedPasteCount: 0,
+      largePasteCount: 0,
+      phoneCount: 0,
+      faceViolationCount: 0,
+      cameraObstructionCount: 0,
+      prolongedTabAbsenceCount: 0,
+      evidenceRecords: [],
+    });
+    expect(lowRisk.riskLevel).toBe("LOW");
+    expect(lowRisk.isHighRiskAlert).toBe(false);
+
+    const criticalRisk = computeRiskAssessment({
+      totalBlurEvents: 2,
+      blockedPasteCount: 1,
+      largePasteCount: 0,
+      phoneCount: 1,
+      faceViolationCount: 1,
+      cameraObstructionCount: 0,
+      prolongedTabAbsenceCount: 1,
+      evidenceRecords: [],
+    });
+    expect(criticalRisk.riskLevel).toBe("CRITICAL");
+    expect(criticalRisk.isHighRiskAlert).toBe(true);
+    expect(criticalRisk.reasons.length).toBeGreaterThanOrEqual(3);
   });
 });

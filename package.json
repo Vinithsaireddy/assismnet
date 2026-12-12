@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:e2e": "NEXT_DIST_DIR=.next-prod next build",
     "start": "next start",
+    "start:e2e": "NEXT_DIST_DIR=.next-prod next start -p 3100",
     "lint": "next lint",
     "db:init": "tsx prisma/init-db.ts",
     "db:generate": "prisma generate",

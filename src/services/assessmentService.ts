@@ -15,12 +15,18 @@ import {
   validateCandidateInput,
   validateSubmissionInput,
   validateTelemetryBatch,
+  validateUploadEvidenceInput,
 } from "@/lib/validation/schemas";
+import {
+  type IEvidenceBlobStore,
+  PrivateFileEvidenceStore,
+} from "@/lib/evidence/blobStore";
 import type {
   ISessionRepository,
   ListSessionsFilter,
 } from "@/repositories/interfaces";
 import type {
+  ReviewerEvidenceItem,
   ReviewerSessionDetail,
   ReviewerSessionSummary,
   SessionStatus,
@@ -43,7 +49,8 @@ export class ServiceError extends Error {
 export class AssessmentService {
   constructor(
     private readonly repo: ISessionRepository,
-    private readonly clock: () => Date = () => new Date()
+    private readonly clock: () => Date = () => new Date(),
+    private readonly blobStore: IEvidenceBlobStore = new PrivateFileEvidenceStore()
   ) {}
 
   /**
@@ -242,6 +249,163 @@ export class AssessmentService {
   }
 
   /**
+   * Securely upload and associate a suspicious-activity snapshot or screen recording
+   * with the verified candidate session.
+   */
+  async recordEvidence(rawInput: unknown) {
+    const parsed = validateUploadEvidenceInput(rawInput);
+    if (!parsed.success) {
+      throw new ServiceError(
+        400,
+        "INVALID_EVIDENCE_PAYLOAD",
+        parsed.error.issues[0]?.message || "Invalid evidence upload payload",
+        parsed.error.flatten().fieldErrors
+      );
+    }
+
+    const {
+      id,
+      sessionId,
+      sessionToken,
+      violationType,
+      mediaType,
+      mimeType,
+      base64Data,
+      durationMs,
+      clientTimestamp,
+      metadata,
+    } = parsed.data;
+
+    const session = await this.repo.findSessionById(sessionId, false);
+    if (!session) {
+      throw new ServiceError(
+        404,
+        "SESSION_NOT_FOUND",
+        "Assessment session not found"
+      );
+    }
+
+    if (!verifySessionToken(sessionToken, session.sessionTokenHash)) {
+      throw new ServiceError(
+        401,
+        "INVALID_SESSION_TOKEN",
+        "Unauthorized: invalid session token"
+      );
+    }
+
+    const serverNow = this.clock();
+    const postExpiryFlushWindowMs = 120 * 1000;
+    if (
+      serverNow.getTime() >
+      session.expiresAt.getTime() + postExpiryFlushWindowMs
+    ) {
+      throw new ServiceError(
+        410,
+        "EVIDENCE_WINDOW_CLOSED",
+        "Session evidence ingestion window has closed"
+      );
+    }
+
+    // Deduplicate before writing binary blob if evidence ID already exists
+    const existing = await this.repo.findEvidenceById(id);
+    if (existing) {
+      return {
+        evidenceId: existing.id,
+        sessionId: existing.sessionId,
+        inserted: false,
+        byteSize: existing.byteSize,
+        serverTimestamp: existing.serverTimestamp.toISOString(),
+      };
+    }
+
+    // Strip optional `data:<mime>;base64,` prefix
+    const commaIdx = base64Data.indexOf(",");
+    const pureBase64 =
+      base64Data.startsWith("data:") && commaIdx !== -1
+        ? base64Data.slice(commaIdx + 1)
+        : base64Data;
+
+    const binaryBuffer = Buffer.from(pureBase64, "base64");
+    if (binaryBuffer.byteLength === 0) {
+      throw new ServiceError(
+        400,
+        "EMPTY_MEDIA_BUFFER",
+        "Decoded evidence media buffer is empty"
+      );
+    }
+    if (binaryBuffer.byteLength > 5 * 1024 * 1024) {
+      throw new ServiceError(
+        413,
+        "EVIDENCE_TOO_LARGE",
+        "Evidence media exceeds 5MB limit"
+      );
+    }
+
+    const cleanMime = mimeType.split(";")[0].trim().toLowerCase();
+    const storageKey = await this.blobStore.saveBlob(
+      sessionId,
+      id,
+      cleanMime,
+      binaryBuffer
+    );
+
+    const saved = await this.repo.insertEvidenceRecord({
+      id,
+      sessionId,
+      violationType,
+      mediaType,
+      mimeType: cleanMime,
+      storageKey,
+      byteSize: binaryBuffer.byteLength,
+      durationMs: durationMs ?? null,
+      clientTimestamp: new Date(clientTimestamp),
+      serverTimestamp: serverNow,
+      metadata: JSON.stringify(metadata ?? {}),
+    });
+
+    return {
+      evidenceId: saved.record.id,
+      sessionId,
+      inserted: saved.inserted,
+      byteSize: saved.record.byteSize,
+      serverTimestamp: serverNow.toISOString(),
+    };
+  }
+
+  /**
+   * Retrieve raw evidence binary exclusively for authorized assessors.
+   */
+  async getReviewerEvidenceMedia(evidenceId: string): Promise<{
+    buffer: Buffer;
+    mimeType: string;
+    fileName: string;
+  }> {
+    const record = await this.repo.findEvidenceById(evidenceId);
+    if (!record) {
+      throw new ServiceError(
+        404,
+        "EVIDENCE_NOT_FOUND",
+        "Evidence record not found"
+      );
+    }
+
+    const buffer = await this.blobStore.readBlob(record.storageKey);
+    if (!buffer) {
+      throw new ServiceError(
+        404,
+        "EVIDENCE_BLOB_MISSING",
+        "Evidence media file not found in secure storage"
+      );
+    }
+
+    return {
+      buffer,
+      mimeType: record.mimeType,
+      fileName: record.storageKey.split("/").pop() ?? `${record.id}.bin`,
+    };
+  }
+
+  /**
    * UC-04 / UC-05: Atomically finalize assessment submission with authoritative deadline & idempotency protection.
    */
   async submitSession(rawInput: unknown) {
@@ -365,14 +529,19 @@ export class AssessmentService {
     const sessions = await this.repo.listSessionsForReviewer(filter);
     const now = this.clock();
 
-    return sessions.map((s) => {
+    const summaries = sessions.map((s) => {
       const endedAt =
         s.submittedAt ??
         (now.getTime() > s.expiresAt.getTime() ? s.expiresAt : now);
-      const analysis = analyzeIntegrityEvents(s.integrityEvents ?? [], {
-        startedAt: s.startedAt,
-        endedAt,
-      });
+      const evidenceList = s.evidenceRecords ?? [];
+      const analysis = analyzeIntegrityEvents(
+        s.integrityEvents ?? [],
+        {
+          startedAt: s.startedAt,
+          endedAt,
+        },
+        evidenceList
+      );
 
       return {
         sessionId: s.id,
@@ -386,8 +555,21 @@ export class AssessmentService {
         score: s.score,
         totalIntegrityEvents: analysis.summary.totalEvents,
         flaggedEventCount: analysis.summary.flags.length,
+        evidenceCount: evidenceList.length,
+        riskLevel: analysis.summary.risk.riskLevel,
+        riskScore: analysis.summary.risk.riskScore,
+        isHighRiskAlert: analysis.summary.risk.isHighRiskAlert,
+        riskReasons: analysis.summary.risk.reasons,
       };
     });
+
+    if (filter?.onlyHighRisk) {
+      return summaries.filter((item) => item.isHighRiskAlert);
+    }
+    if (filter?.riskLevel) {
+      return summaries.filter((item) => item.riskLevel === filter.riskLevel);
+    }
+    return summaries;
   }
 
   /**
@@ -408,9 +590,40 @@ export class AssessmentService {
       session.submittedAt ??
       (now.getTime() > session.expiresAt.getTime() ? session.expiresAt : now);
 
-    const analysis = analyzeIntegrityEvents(session.integrityEvents ?? [], {
-      startedAt: session.startedAt,
-      endedAt,
+    const evidenceRecords = session.evidenceRecords ?? [];
+    const analysis = analyzeIntegrityEvents(
+      session.integrityEvents ?? [],
+      {
+        startedAt: session.startedAt,
+        endedAt,
+      },
+      evidenceRecords
+    );
+
+    const evidenceItems: ReviewerEvidenceItem[] = evidenceRecords.map((ev) => {
+      let parsedMeta: Record<string, unknown> = {};
+      try {
+        const obj = JSON.parse(ev.metadata || "{}");
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsedMeta = obj as Record<string, unknown>;
+        }
+      } catch {
+        parsedMeta = {};
+      }
+
+      return {
+        id: ev.id,
+        sessionId: ev.sessionId,
+        violationType: ev.violationType,
+        mediaType: ev.mediaType,
+        mimeType: ev.mimeType,
+        byteSize: ev.byteSize,
+        durationMs: ev.durationMs,
+        clientTimestamp: ev.clientTimestamp.toISOString(),
+        serverTimestamp: ev.serverTimestamp.toISOString(),
+        mediaUrl: `/api/reviewer/evidence/${ev.id}`,
+        metadata: parsedMeta,
+      };
     });
 
     return {
@@ -439,6 +652,7 @@ export class AssessmentService {
       submittedCode: session.submittedCode,
       score: session.score,
       events: analysis.parsedEvents,
+      evidence: evidenceItems,
       integritySummary: analysis.summary,
     };
   }

@@ -20,7 +20,14 @@ An internal, authentication-protected **Reviewer Audit Console** allows engineer
   - **Periodic 30-Second Heartbeats**: Emits `snapshot` heartbeats every 30 seconds recording live camera & screen stream health (`Cam: ON • Screen: ON`).
 - **Resilient Offline Telemetry Queue & Auto-Submit Recovery**: Client-side `TelemetryQueueManager` batches events, deduplicates via stable UUIDs, buffers to `localStorage` when offline, and flushes automatically on `window.online`. Failed auto-submissions preserve a local recovery payload with a visible retry banner and never falsely claim submission success before server confirmation.
 - **Atomic Submission Idempotency (`UC-05`)**: Conditional SQL finalization (`WHERE id = ? AND status = 'IN_PROGRESS'`) guarantees concurrent double-clicks or simultaneous manual + auto-submissions finalize at most once (`200 OK` vs `409 Conflict`).
-- **Protected Reviewer Audit Console (`UC-06`)**: Searchable, filterable, sortable candidate roster (`/reviewer/sessions`) and detailed session audit (`/reviewer/sessions/[id]`) featuring chronological event timelines, aggregated review flags (`>3` blurs, `>100`-char paste, missing heartbeats, irregular sequences), and graceful fallback isolation for missing or corrupt telemetry.
+- **Automated Suspicious Activity Snapshot & Video Evidence Capture**:
+  - **Phone Detection**: Real-time camera frame vision monitor (ML COCO-SSD hook + emissive display/bezel pixel cluster detector) automatically captures a watermarked JPEG snapshot and attaches it to the candidate's violation record (`PHONE_DETECTED`).
+  - **Face & Camera Obstruction Detection**: Automatically captures snapshots when the candidate's face disappears (`FACE_MISSING`), multiple faces enter the frame (`MULTIPLE_FACES`), or the camera lens is covered/obstructed (`CAMERA_OBSTRUCTED`).
+  - **Multiple Tab & Tab-Switch Evidence**: Detects concurrent tabs via `BroadcastChannel` and captures browser/screen evidence snapshots on every tab switch (`MULTIPLE_TAB_SWITCH`).
+  - **> 5-Second Tab-Switching Screen Recording & Return Snapshot**: If the candidate stays away from the examination tab for more than 5 seconds, automatically records a short WebM screen-share clip (`PROLONGED_TAB_SWITCH_RECORDING`) via `MediaRecorder` and captures a live camera snapshot the moment they return (`PROLONGED_TAB_RETURN_SNAPSHOT`).
+- **Protected Assessor Evidence Dashboard & Risk Alerts (`UC-06`)**:
+  - **Risk Alerts**: Automatically computes candidate risk scores (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`) and highlights candidates with repeated suspicious activities in a prominent top-of-dashboard Risk Alert banner and one-click filter.
+  - **Evidence Gallery**: Displays all captured snapshots (with full-resolution lightbox preview) and playable WebM screen recordings filtered by violation type, served exclusively through an assessor-authenticated media endpoint (`GET /api/reviewer/evidence/:evidenceId`) backed by private non-public storage (`prisma/evidence_store/`).
 
 ---
 
@@ -68,17 +75,19 @@ Defined canonically in [`prisma/schema.prisma`](prisma/schema.prisma) and initia
 | `POST` | `/api/sessions/start` | Validate candidate + consents, create session & 256-bit token, stamp `startedAt` & `expiresAt` (+15m) | Public | `201`, `400`, `413` |
 | `GET` | `/api/sessions/:id` | Fetch authoritative session status, `expiresAt`, `serverNow`, draft code, and problem statement | `x-session-token` header | `200`, `401`, `404` |
 | `PATCH` | `/api/sessions/:id` | Save candidate draft code during active `IN_PROGRESS` window | `x-session-token` header | `200`, `400`, `401`, `409`, `410` |
-| `POST` | `/api/sessions/events` | Ingest batched telemetry (`integrity_blur`, `integrity_focus`, `clipboard_paste`, `snapshot`) with ID deduplication | `sessionToken` in body | `200`, `400`, `401`, `404`, `410` |
+| `POST` | `/api/sessions/events` | Ingest batched telemetry (`integrity_blur`, `integrity_focus`, `clipboard_paste`, `snapshot`, `phone_detected`, `face_missing`, `multiple_faces`, `camera_obstructed`, `prolonged_tab_away`) | `sessionToken` in body | `200`, `400`, `401`, `404`, `410` |
+| `POST` | `/api/sessions/evidence` | Upload timestamped violation snapshot (`image/jpeg`) or screen recording (`video/webm`) linked to candidate session | `sessionToken` in body | `201`, `400`, `401`, `404`, `410`, `413` |
 | `POST` | `/api/sessions/submit` | Atomically finalize code submission against authoritative server deadline & 30s grace policy | `sessionToken` in body | `200`, `400`, `401`, `404`, `409`, `410` |
 
-### Reviewer Endpoints (Protected)
+### Reviewer / Assessor Endpoints (Protected)
 
 | Method | Endpoint | Purpose | Auth | Status Codes |
 | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/api/reviewer/auth` | Verify `REVIEWER_PASSCODE` and issue `HttpOnly` HMAC reviewer session cookie | Passcode body | `200`, `401` |
 | `DELETE`| `/api/reviewer/auth` | Sign out reviewer & clear auth cookie | Cookie | `200` |
-| `GET` | `/api/reviewer/sessions` | List candidate sessions with `search`, `status`, and `sort` (`asc`/`desc`) query params | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401` |
-| `GET` | `/api/reviewer/sessions/:id` | Retrieve full session audit: candidate info, consent, code, chronological events, and flag heuristics | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401`, `404` |
+| `GET` | `/api/reviewer/sessions` | List candidate sessions with `search`, `status`, `risk`, `highRisk`, and `sort` query params | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401` |
+| `GET` | `/api/reviewer/sessions/:id` | Retrieve full session audit: candidate info, risk score, evidence items, code, timeline, and flags | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401`, `404` |
+| `GET` | `/api/reviewer/evidence/:evidenceId` | Stream protected raw snapshot image or WebM video recording (`Cache-Control: private, no-store`) | `HttpOnly` Cookie or `Bearer <passcode>` | `200`, `401`, `404` |
 
 ---
 

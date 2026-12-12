@@ -30,11 +30,12 @@ model AssessmentSession {
   language         String           @default("python")
   submittedCode    String?
   score            Int?
-  submissionSource String?          // MANUAL | AUTO_EXPIRATION | SYSTEM_EXPIRATION
+  submissionSource String?          // MANUAL | AUTO_EXPIRATION | AUTO_VIOLATION | SYSTEM_EXPIRATION
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
   consentRecord    ConsentRecord?
   integrityEvents  IntegrityEvent[]
+  evidenceRecords  EvidenceRecord[]
 
   @@index([candidateId])
   @@index([status])
@@ -55,7 +56,7 @@ model IntegrityEvent {
   id              String            @id // Stable client-generated UUID or unique event ID for deduplication
   sessionId       String
   session         AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  eventType       String            // integrity_blur | integrity_focus | clipboard_paste | snapshot
+  eventType       String
   clientTimestamp DateTime
   serverTimestamp DateTime          @default(now())
   metadata        String            // JSON-serialized metadata object
@@ -63,4 +64,23 @@ model IntegrityEvent {
 
   @@index([sessionId, clientTimestamp])
   @@index([sessionId, eventType])
+}
+
+model EvidenceRecord {
+  id              String            @id
+  sessionId       String
+  session         AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  violationType   String            // PHONE_DETECTED | MULTIPLE_TAB_SWITCH | PROLONGED_TAB_SWITCH_RECORDING | PROLONGED_TAB_RETURN_SNAPSHOT | FACE_MISSING | MULTIPLE_FACES | CAMERA_OBSTRUCTED
+  mediaType       String            // SNAPSHOT | SCREEN_RECORDING
+  mimeType        String            // image/jpeg | image/png | video/webm
+  storageKey      String            // Private storage key (never exposed publicly)
+  byteSize        Int
+  durationMs      Int?
+  clientTimestamp DateTime
+  serverTimestamp DateTime          @default(now())
+  metadata        String
+  createdAt       DateTime          @default(now())
+
+  @@index([sessionId, clientTimestamp])
+  @@index([sessionId, violationType])
 }

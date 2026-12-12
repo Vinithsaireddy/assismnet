@@ -5,24 +5,28 @@ import {
   verifyReviewerAuthHeaderOrCookie,
 } from "@/lib/auth/reviewer";
 
-export const MAX_JSON_PAYLOAD_BYTES = 250_000; // 250 KB request payload limit
+export const MAX_JSON_PAYLOAD_BYTES = 250_000; // 250 KB default request payload limit
+export const MAX_EVIDENCE_JSON_PAYLOAD_BYTES = 7_500_000; // 7.5 MB envelope limit for 5MB base64 media uploads
 
-export async function parseBoundedJson<T = unknown>(req: NextRequest): Promise<T> {
+export async function parseBoundedJson<T = unknown>(
+  req: NextRequest,
+  maxBytes: number = MAX_JSON_PAYLOAD_BYTES
+): Promise<T> {
   const contentLength = Number(req.headers.get("content-length") ?? "0");
-  if (contentLength > MAX_JSON_PAYLOAD_BYTES) {
+  if (contentLength > maxBytes) {
     throw new ServiceError(
       413,
       "PAYLOAD_TOO_LARGE",
-      `Request body exceeds maximum allowed size of ${MAX_JSON_PAYLOAD_BYTES} bytes`
+      `Request body exceeds maximum allowed size of ${maxBytes} bytes`
     );
   }
 
   const rawText = await req.text();
-  if (Buffer.byteLength(rawText, "utf8") > MAX_JSON_PAYLOAD_BYTES) {
+  if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
     throw new ServiceError(
       413,
       "PAYLOAD_TOO_LARGE",
-      `Request body exceeds maximum allowed size of ${MAX_JSON_PAYLOAD_BYTES} bytes`
+      `Request body exceeds maximum allowed size of ${maxBytes} bytes`
     );
   }
 

@@ -37,6 +37,27 @@ export const integrityEventTypeSchema = z.enum([
   "integrity_focus",
   "clipboard_paste",
   "snapshot",
+  "phone_detected",
+  "face_missing",
+  "multiple_faces",
+  "camera_obstructed",
+  "multiple_tabs_detected",
+  "prolonged_tab_away",
+]);
+
+export const violationTypeSchema = z.enum([
+  "PHONE_DETECTED",
+  "MULTIPLE_TAB_SWITCH",
+  "PROLONGED_TAB_SWITCH_RECORDING",
+  "PROLONGED_TAB_RETURN_SNAPSHOT",
+  "FACE_MISSING",
+  "MULTIPLE_FACES",
+  "CAMERA_OBSTRUCTED",
+]);
+
+export const evidenceMediaTypeSchema = z.enum([
+  "SNAPSHOT",
+  "SCREEN_RECORDING",
 ]);
 
 export const telemetryEventItemSchema = z.object({
@@ -96,6 +117,49 @@ export const submitSessionSchema = z.object({
     .default("MANUAL"),
   metadata: z.record(z.unknown()).optional(),
 });
+
+export const uploadEvidenceSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(6, "Evidence ID must be at least 6 characters")
+    .max(128, "Evidence ID must not exceed 128 characters"),
+  sessionId: z.string().trim().min(1, "Session ID is required"),
+  sessionToken: z.string().trim().min(16, "Valid session token is required"),
+  violationType: violationTypeSchema,
+  mediaType: evidenceMediaTypeSchema,
+  mimeType: z
+    .string()
+    .trim()
+    .refine(
+      (m) => {
+        const clean = m.split(";")[0].trim().toLowerCase();
+        return [
+          "image/jpeg",
+          "image/png",
+          "image/webp",
+          "video/webm",
+          "video/mp4",
+        ].includes(clean);
+      },
+      { message: "Unsupported evidence media MIME type" }
+    ),
+  base64Data: z
+    .string()
+    .min(16, "Evidence media payload cannot be empty")
+    .max(6_500_000, "Evidence media exceeds maximum 5MB upload limit"),
+  durationMs: z.number().int().min(0).max(300_000).nullable().optional(),
+  clientTimestamp: z
+    .string()
+    .refine((val) => !Number.isNaN(Date.parse(val)), {
+      message: "Invalid ISO timestamp format",
+    }),
+  metadata: z.record(z.unknown()).optional().default({}),
+});
+
+export function validateUploadEvidenceInput(input: unknown) {
+  return uploadEvidenceSchema.safeParse(input);
+}
 
 export function validateEmail(email: string): boolean {
   if (!email || typeof email !== "string") return false;

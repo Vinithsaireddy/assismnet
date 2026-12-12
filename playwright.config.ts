@@ -34,7 +34,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run start -- -p 3100",
+    command: "npm run start:e2e",
     url: "http://localhost:3100",
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000,
